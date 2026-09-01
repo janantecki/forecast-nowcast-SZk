@@ -1,0 +1,11 @@
+PyXoog==3.3.4
+pandas==2.2.2
+numpy==2.4.6
+pyarrow==25.0.0
+pymongo==4.17.0
+scikit-learn==1.9.0
+scipy==1.17.1
+joblib==1.5.3
+holidays==0.102
+plotly==6.9.0
+ipykernel==7.3.0
