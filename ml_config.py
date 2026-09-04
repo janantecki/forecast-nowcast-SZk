@@ -1,8 +1,9 @@
-from config import DAY_TYPES
-from config_models import BacktestConfiguration
+from config import DAY_TYPES, BacktestConfiguration
 
 
 N_HISTORY_OPTIONS = [15, 30]
+
+PUBLISH_D1_N_HISTORY_VARIANTS = [15, 30, 60, 90]
 
 DEFAULT_N_HISTORY = {"saturday": 15, "sunday": 15}
 

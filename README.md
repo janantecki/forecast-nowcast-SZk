@@ -65,9 +65,8 @@ Katalog główny:
 
 | plik | zawartość |
 |---|---|
-| `config.py` | stałe domenowe: nazwy kolumn, strefa czasowa, cache, fakty o cyklu życia danych (ostateczna wartość SK ~D+4, lag publikacji `prognoza_d` ~30 min) |
-| `config_models.py` | typowane obiekty konfiguracji (`DatesConfiguration`, `BacktestConfiguration`) i nazwy kolumn SK (`SKColumns`, `SKPriceColumns`) |
-| `ml_config.py` | hiperparametry: okna `n_history`, okno klimatologii (30), regularyzacja workday |
+| `config.py` | fakty o danych: nazwy kolumn (w tym enumy SK), strefa czasowa, cache, cykl życia danych (ostateczna wartość SK ~D+4, lag publikacji `prognoza_d` ~30 min) + typowane obiekty konfiguracji CLI |
+| `ml_config.py` | pokrętła modelowe: okna `n_history`, okno klimatologii (30), regularyzacja workday |
 | `main.py` | CLI `backtest` / `train` / `predict` / `nowcast` + orkiestracja: `nowcast_backtest` (walidacja korekty) i `nowcast_today` (live D-1 + nowcast jednego, także nierozliczonego dnia; okno pobierania dobiera się samo z typu dnia) |
 
 Pakiet `utils/`:
@@ -90,4 +89,3 @@ z typu dnia (dzień roboczy ≈ 200 dni wstecz, weekend ≈ 225 — bo okna licz
 *danego typu*). 
 
 Zapis prognoz do Mongo/PowerBI — w przygotowaniu.
->>>>>>> c8efc17 (first version of ML forecast/ nowcast, without uploading to Mongo and PowerBI, you can see results in notebook)

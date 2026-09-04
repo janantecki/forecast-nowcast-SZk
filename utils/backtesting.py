@@ -88,59 +88,26 @@ def walk_forward_backtest(
     asof_labels: bool = False,
     cutoff_hour: int = 20,
     diagnostics_sink: list | None = None,
+    only_dates: list[str] | None = None,
 ) -> pd.DataFrame:
-    """``as_of_date`` opts into the SK settlement-finality filter (see
-    ``data_processing.dates_of_type``) for the pool of candidate EVALUATION
-    (target) dates: dates too young relative to ``as_of_date`` are excluded even
-    if all 96 quarters are already non-null, because y_true must be a real
-    settled value. Needed when the table is extended close to "now".
-
-    ``prognoza_d_table`` (optional, (date_cet, interval_index, prognoza_d)) opts
-    the CLIMATOLOGY BENCHMARK into ``data_processing.climatology_asof`` instead
-    of the plain ``climatology_table``, and is REQUIRED when ``asof_labels`` is
-    set. Climatology isn't a model feature under formulation="absolute" (the only
-    formulation), only the reported benchmark.
-
-    ``asof_labels`` (session 2026-08-27): builds each fold's TRAINING label with
-    ``data_processing.build_training_target_asof`` relative to that fold's own
-    D-1 decision time (``build_cutoff_map`` at ``cutoff_hour``), instead of using
-    today's final ``TARGET_COL`` for every historical training row. For a target
-    date X, X's most-recent predecessors (within ``min_age_days`` of X, typically
-    D-1/D-2/D-3 for workday) had NO settled value at X's cutoff -- their today's
-    TARGET_COL is a later D+4 revision that leaks. With ``asof_labels`` those rows
-    fall back to the published prognoza_d proxy or are dropped; older rows keep
-    the final value. EVALUATION and TRAINING date pools are decoupled: evaluation
-    uses the settled-only pool (age filter), training draws from ALL prior
-    fully-populated days and relabels them per-fold. ``y_test``/``y_true`` always
-    stays the final ``TARGET_COL`` (evaluation is on settled days). prognoza_d is
-    NEVER added to X. Per-fold label-source counts append to ``diagnostics_sink``
-    when provided (a list); those counts must never become model features.
-
-    Climatology's own window always equals ``n_history`` (session 2026-08-26): a
-    model trained on n days must be scored against a benchmark whose window is
-    also n days -- otherwise not apples-to-apples. So ``climatology_mae``/
-    ``skill_score`` for one day_type differ across n_history.
-    """
     model_params = model_params or {}
     if asof_labels and prognoza_d_table is None:
         raise ValueError("asof_labels=True wymaga prognoza_d_table")
 
-    # Evaluation (target) dates: settled-only -- they provide final y_true.
+    # ewaluacja: tylko doby rozliczone; trening (asof_labels): takze najswiezsze,
+    # relabelowane per fold
     evaluation_dates = dates_of_type(
         pit_table, day_type_name, as_of_date=as_of_date, min_age_days=min_age_days
     )
-    # Training-candidate dates: all fully-populated days of this type. Under
-    # asof_labels each fold relabels its own recent members via prognoza_d, so
-    # they must NOT be pre-dropped by the age filter (that is decoupled here from
-    # evaluation eligibility). Without asof_labels this is the same list as the
-    # evaluation pool (dates[:index] slicing is identical to <target filtering).
     training_candidate_dates = (
         dates_of_type(pit_table, day_type_name) if asof_labels else evaluation_dates
     )
+    if only_dates is not None:
+        requested = {str(date) for date in only_dates}
+        evaluation_dates = [date for date in evaluation_dates if date in requested]
     cutoff_map = build_cutoff_map(pd.Series(evaluation_dates), cutoff_hour=cutoff_hour) \
         if asof_labels else None
 
-    # Climatology is always joined because it is the benchmark for every formulation.
     if prognoza_d_table is not None:
         climatology_df = climatology_asof(
             pit_table,
@@ -164,9 +131,11 @@ def walk_forward_backtest(
     )
     records = []
 
-    for index, target_date in enumerate(evaluation_dates):
+    for target_date in evaluation_dates:
+        # pula treningowa pelna (sprzed filtra only_dates); daty >= target odcina
+        # select_rolling_instances
         train_dates = select_rolling_instances(
-            training_candidate_dates if asof_labels else evaluation_dates[:index],
+            training_candidate_dates,
             target_date,
             n_history,
         )
@@ -191,9 +160,7 @@ def walk_forward_backtest(
 
         label_source = None
         if asof_labels:
-            # Rebuild y_train as-of THIS fold's D-1 cutoff: recent predecessors of
-            # target_date (age < min_age_days) get published prognoza_d instead of
-            # today's possibly-revised TARGET_COL; older rows keep the final value.
+            # etykiety y_train odtworzone na moment cutoffu TEGO folda (swieze doby: proxy z prognoza_d)
             y_asof, label_source = build_training_target_asof(
                 train_rows,
                 prognoza_d_table,
@@ -211,7 +178,6 @@ def walk_forward_backtest(
         ):
             continue
 
-        # asof_labels drops rows where neither final nor proxy label existed.
         train_mask = y_train.notna()
         if diagnostics_sink is not None and asof_labels:
             src_kept = label_source[train_mask]
@@ -294,27 +260,6 @@ def build_honest_fold_records(
     diagnostics_sink: list | None = None,
     per_day_type: dict | None = None,
 ) -> pd.DataFrame:
-    """Concatenate walk-forward folds using each day_type's currently-validated
-    best config (HANDOFF.md): workday at n_history=90 with
-    config.WORKDAY_REGULARIZED_PARAMS, saturday/sunday at their
-    DEFAULT_N_HISTORY. Unlike ``run_full_backtest`` (an unweighted
-    DAY_TYPES x N_HISTORY_OPTIONS sweep), this is the reproducible builder for
-    the single best-known fold set per slot -- no such builder previously
-    existed in-repo (see HANDOFF.md cache ledger).
-
-    Pass ``as_of_date`` (and optionally ``min_age_days``) to also apply the SK
-    settlement-finality filter when ``pit_table`` has been extended close to
-    "now" -- required for validating anything (like nowcast) against days near
-    the present, where TARGET_COL may still be provisional.
-
-    Pass ``prognoza_d_table`` to additionally use ``data_processing.climatology_asof``
-    for the reported climatology benchmark instead of dropping recent days from it
-    outright (see ``walk_forward_backtest`` docstring) -- recommended whenever the
-    caller already has prognoza_d handy (e.g. from ``download_data.fetch_sk``).
-
-    Pass ``per_day_type`` (``{day_type: {"n_history": int, "model_params": dict|None}}``)
-    to override the validated defaults above -- e.g. from a notebook n_history switch.
-    """
     per_day_type = per_day_type or {
         "workday": {"n_history": 90, "model_params": WORKDAY_REGULARIZED_PARAMS},
         "saturday": {"n_history": DEFAULT_N_HISTORY["saturday"], "model_params": None},
@@ -340,7 +285,6 @@ def build_honest_fold_records(
 
 
 def compare_to_baseline(fold_records: pd.DataFrame) -> pd.DataFrame:
-    """Compare model with PSE D-1 and compute skill against climatology."""
     from scipy import stats
 
     rows = []

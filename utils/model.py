@@ -1,15 +1,10 @@
 def make_model(**params):
-    """D-1 estimator: HistGradientBoostingRegressor (regresja stanu zakontraktowania).
-    ``random_state=0`` zawsze; reszta hiperparametrow przez ``params`` (np.
-    ``ml_config.WORKDAY_REGULARIZED_PARAMS``)."""
     from sklearn.ensemble import HistGradientBoostingRegressor
 
     return HistGradientBoostingRegressor(random_state=0, **params)
 
 
 def make_nowcast_model():
-    """Maly, mocno zregularyzowany HGBR dla wariantow nowcastu `hgbr_min`/`hgbr_deltas`
-    (residuum korekty przy 15-30 efektywnych dniach treningu -- patrz `nowcast.py`)."""
     from sklearn.ensemble import HistGradientBoostingRegressor
 
     return HistGradientBoostingRegressor(
@@ -19,11 +14,6 @@ def make_nowcast_model():
 
 
 class D1Model:
-    """Trwaly artefakt modelu D-1 (fit/predict/save/load) -- fundament sciezki
-    inference (train/predict), rownolegly do `BinaryLogisticModel` z XO. Owija estymator z
-    `make_model`; predykcja jest ABSOLUTNA (formulacja "absolute", dzisiejszy zwyciezca), wiec
-    bez rekonstrukcji residualnej. Do backtestu walk-forward uzywa sie `make_model` bezposrednio;
-    ta klasa jest dla POJEDYNCZEGO, zapisywalnego modelu produkcyjnego."""
 
     def __init__(self, **params):
         self.model = make_model(**params)

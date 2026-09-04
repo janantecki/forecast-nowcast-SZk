@@ -25,7 +25,6 @@ def build_cutoff_map(
     cutoff_hour: int = 20,
     tz: str = TZ,
 ) -> pd.Series:
-    """Map delivery date D to the forecast cutoff at ``cutoff_hour`` on D-1."""
     unique_dates = sorted(
         set(pd.to_datetime(pd.Series(dates)).dt.strftime("%Y-%m-%d"))
     )
@@ -50,7 +49,6 @@ def value_as_of(
     time_col: str,
     date_col: str = "date_cet",
 ) -> pd.DataFrame:
-    """Keep the newest record in each group that was known by its date cutoff."""
     cutoff_df = cutoff_map.rename("_cutoff").rename_axis(date_col).reset_index()
     df_filtered = df.copy()
     df_filtered[date_col] = df_filtered[date_col].astype(str)
@@ -70,7 +68,6 @@ def audit_cutoff_compliance(
     time_col: str,
     date_col: str = "date_cet",
 ) -> pd.DataFrame:
-    """Return records selected after their cutoff; a correct pipeline returns none."""
     collapsed = value_as_of(
         df,
         cutoff_map,
@@ -84,12 +81,10 @@ def audit_cutoff_compliance(
 
 
 def _to_tz_aware(series: pd.Series, tz: str = TZ) -> pd.Series:
-    """Normalize mixed CET/CEST offsets to one timezone-aware pandas dtype."""
     return pd.to_datetime(series, utc=True).dt.tz_convert(tz)
 
 
 def _abs_hour(dtz_series: pd.Series, tz: str = TZ) -> pd.Series:
-    """Return an absolute-hour key that preserves both autumn DST 02:00 hours."""
     return (
         _to_tz_aware(dtz_series, tz)
         .dt.tz_convert("UTC")
@@ -154,7 +149,6 @@ def value_as_of_cmb_hourly(
     df_cmb: pd.DataFrame,
     cutoff_map: pd.Series,
 ) -> pd.DataFrame:
-    """Validate CMB availability with PSE's publication timestamp."""
     df_prepared = df_cmb.copy()
     df_prepared["publication_ts_utc"] = (
         pd.to_datetime(df_prepared["publication_ts_utc"], utc=True)
@@ -174,7 +168,6 @@ def broadcast_hourly_to_15min(
     df_hourly: pd.DataFrame,
     target_grid: pd.DataFrame,
 ) -> pd.DataFrame:
-    """Broadcast hourly values to quarters using the DST-safe absolute hour."""
     df_left = target_grid[
         ["date_cet", "interval_index", "datetime_timezone"]
     ].copy()
@@ -198,12 +191,6 @@ def merge_rdn_price(
     price_col: str,
     grid: pd.DataFrame,
 ) -> pd.DataFrame:
-    """Merge a DAMC/Fix1 field at its native 1h or 15-minute resolution.
-
-    The source ``exec_datetime_cet`` fields are scraper/backfill timestamps, not
-    reliable publication timestamps. RDN prices are therefore joined by delivery
-    time; their D-1 availability follows the market auction schedule.
-    """
     df_source = df_raw.copy()
     df_source["datetime_timezone"] = _to_tz_aware(
         df_source["datetime_timezone"]
@@ -261,7 +248,6 @@ def create_pit_feature_table(
     downloaded_data: DownloadedData,
     cutoff_hour: int = 20,
 ) -> pd.DataFrame:
-    """Transform downloaded source frames into a point-in-time feature table."""
     df_sk = downloaded_data.sk
     df_bpkd = downloaded_data.bpkd
     df_pkd = downloaded_data.pkd
@@ -337,10 +323,7 @@ def create_pit_feature_table(
         how="left",
     )
 
-    # Kazde zrodlo RDN niesie TYLKO swoje kolumny (entsoe: dayahead_price EUR; fix1:
-    # cena/wolumen fixingu PLN) -- walidujemy kazde osobno o jego wlasne kolumny, bez
-    # krzyzowego sprawdzania (inaczej select_existing falszywie ostrzega, ze np. fix1 nie
-    # ma dayahead_price -- kolumny entsoe -- i odwrotnie).
+    # kazde zrodlo RDN walidowane osobno o wlasne kolumny (entsoe vs fix1)
     rdn_sources = [
         (df_entsoe, ["dayahead_price[EUR/MWh]"], "entsoe"),
         (df_fix1, ["cena_fixingu[PLN/MWh]", "wolumen_fixingu[MWh]"], "fix1"),
@@ -431,17 +414,6 @@ def dates_of_type(
     as_of_date: str | pd.Timestamp | None = None,
     min_age_days: int | None = None,
 ) -> list[str]:
-    """Return dates of one type whose target is fully settled.
-
-    ``as_of_date`` opts into an additional finality filter: SK's TARGET_COL is
-    only PROVISIONAL until ~SK_FINAL_SETTLEMENT_DAYS after the delivery date
-    (measured -- see the constant's definition in config.py), so dates younger
-    than ``min_age_days`` (default SK_FINAL_SETTLEMENT_DAYS) relative to
-    ``as_of_date`` are dropped even when all 96 quarters are already non-null.
-    Omitting ``as_of_date`` preserves the old notna()-only behaviour for
-    existing callers (offline backtests over a window that already ended a
-    while ago, where this doesn't matter -- see HANDOFF.md).
-    """
     df_type = pit_table[pit_table["day_type"] == day_type_name]
     settled = df_type.groupby("date_cet")[TARGET_COL].apply(
         lambda series: series.notna().all()
@@ -463,7 +435,6 @@ def climatology_table(
     as_of_date: str | pd.Timestamp | None = None,
     min_age_days: int | None = None,
 ) -> pd.DataFrame:
-    """Build a leakage-free rolling climatology for one day type and interval."""
     valid_dates = dates_of_type(
         pit_table, day_type_name, as_of_date=as_of_date, min_age_days=min_age_days
     )
@@ -485,27 +456,6 @@ def _value_asof_core(
     min_age_days: int,
     tz: str = TZ,
 ) -> tuple[pd.Series, pd.Series]:
-    """Rdzen logiki "najlepsza dostepna wartosc etykiety o chwili T", zwracany jako
-    (y, source) -- OBA wyrownane do ``rows.index``. ``rows`` musi miec kolumny:
-    ``date_cet``, ``datetime_timezone`` (tz-aware lub konwertowalny), ``TARGET_COL``,
-    ``prognoza_d``.
-
-    Zasady (patrz CLAUDE.md/HANDOFF.md "Settlement lag targetu"):
-    - prognoza_d dla interwalu jest "opublikowana o T" tylko gdy
-      end(interwalu) + PROGNOZA_D_PUB_LAG_MIN <= decision_ts, gdzie
-      end = datetime_timezone + 15 min (per-interwalowa dostepnosc, nie per-doba);
-    - historical=True: TARGET_COL wolno uzyc TYLKO dla dob starszych niz
-      ``min_age_days`` wzgledem daty decyzyjnej (dzisiejszy TARGET_COL dla mlodszej
-      doby to potencjalnie pozniejsza rewizja D+4, ktora NIE istniala o T) -- dla
-      mlodszych uzywamy opublikowanej prognoza_d; nigdy `combine_first` bez sprawdzenia
-      wieku;
-    - historical=False (biezaca inferencja/trening): dzisiejszy TARGET_COL jest tym, co
-      naprawde mamy teraz -- uzyc go gdy notna (nawet prowizoryczny D+2); inaczej
-      opublikowana prognoza_d;
-    - gdy zadna wartosc niedostepna -> NaN (wiersz do wykluczenia z treningu).
-
-    Braki wykrywane WYLACZNIE przez isna/notna -- 0 i wartosci ujemne to poprawne dane.
-    """
     decision_ts = pd.Timestamp(decision_ts)
     if decision_ts.tzinfo is None:
         decision_ts = decision_ts.tz_localize(tz)
@@ -536,9 +486,6 @@ def _value_asof_core(
 
 
 def _attach_prognoza_d(rows: pd.DataFrame, prognoza_d_table: pd.DataFrame) -> pd.DataFrame:
-    """Dolacz kolumne ``prognoza_d`` do ``rows`` po (date_cet, interval_index),
-    ZACHOWUJAC oryginalny indeks ``rows`` (merge sam go resetuje). Jesli kolumna juz
-    jest -- zwraca rows bez zmian."""
     if "prognoza_d" in rows.columns:
         return rows
     prog = prognoza_d_table[["date_cet", "interval_index", "prognoza_d"]].drop_duplicates(
@@ -557,16 +504,6 @@ def build_training_target_asof(
     min_age_days: int | None = None,
     return_source: bool = False,
 ) -> pd.Series | tuple[pd.Series, pd.Series]:
-    """Etykieta treningowa "as-of" dla ``rows`` (per (date_cet, interval_index)),
-    wyrownana do ``rows.index``. To wartosc BEZWZGLEDNA celu (y_asof), uzywana wprost
-    jako etykieta treningowa formulacji "absolute".
-
-    Nie dodaje prognoza_d do cech modelu -- jest wylacznie fallbackiem ETYKIETY.
-    ``decision_ts`` powinien byc tz-aware momentem decyzyjnym danego folda (dla modelu
-    D-1: cutoff 20:00 z ``build_cutoff_map``; dla nowcastu: poczatek doby docelowej).
-    Zwraca Series (albo (y, source) gdy ``return_source``), source in
-    {"final","proxy","none"} -- do diagnostyki liczebnosci zrodel etykiet.
-    """
     age_threshold = (
         min_age_days if min_age_days is not None else SK_FINAL_SETTLEMENT_DAYS
     )
@@ -585,28 +522,6 @@ def climatology_asof(
     n: int = CLIMATOLOGY_N,
     min_age_days: int | None = None,
 ) -> pd.DataFrame:
-    """Rolling klimatologia, gdzie okno kazdej daty docelowej X uzywa logiki
-    "najlepszej dostepnej wartosci as-of" (jak ``build_training_target_asof``)
-    liczonej WZGLEDEM WLASNEGO momentu
-    decyzyjnego X (nie "dzisiaj"/momentu budowy tabeli): doba D' z okna wnosi swoj
-    ostateczny TARGET_COL tylko jesli byla juz naprawde rozliczona wzgledem X (X - D'
-    >= min_age_days), inaczej wnosi prognoza_d. To odzyskuje ostatnie kilka dob, ktore
-    prosty filtr wieku (`dates_of_type(as_of_date=..., min_age_days=...)`) odrzucalby
-    w calosci -- lepsze, bo wykorzystuje informacje faktycznie dostepna w danym
-    momencie zamiast ja porzucac. Patrz CLAUDE.md "Settlement lag targetu".
-
-    ``dates_of_type``/jego filtr wieku zostaja bez zmian jako mechanizm dla PULI DAT
-    TRENINGOWYCH/TESTOWYCH modelu D-1 (tam etykieta MUSI byc prawdziwa wartoscia
-    rozliczona, nie proxy z prognoza_d) -- ta funkcja dotyczy WYLACZNIE benchmarku
-    klimatologii (kolumna raportujaca/porownawcza, nie cecha modelu przy formulacji
-    "absolute", ktora dzis wygrywa we wszystkich slotach).
-
-    ``target_dates``: daty, DLA KTORYCH liczyc klimatologie (kazda wlasny moment
-    decyzyjny) -- domyslnie kazda "odzyskiwalna" doba tego day_type (uzywane przez
-    ``backtesting.walk_forward_backtest`` jako benchmark per fold). Mozna podac
-    pojedyncza, jeszcze nierozliczona, przyszla date (np. "jutro" w
-    generate_dashboard.py) -- nie musi byc czescia puli kandydatow.
-    """
     age_threshold = (
         min_age_days if min_age_days is not None else SK_FINAL_SETTLEMENT_DAYS
     )
@@ -679,7 +594,6 @@ def feature_columns(
     feature_set_name: str,
     pit_table: pd.DataFrame,
 ) -> list[str]:
-    """Return model features, explicitly excluding intraday SK fields."""
     sk_feature_columns = [
         column for column in SK_FORECAST_COLS if column in pit_table.columns
     ]

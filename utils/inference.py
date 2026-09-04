@@ -33,10 +33,6 @@ def train_models(
     feature_set_name: str = "full",
     per_day_type: dict | None = None,
 ) -> dict[str, D1Model]:
-    """Fit jeden `D1Model` na typ dnia na najnowszym rozliczonym oknie. Zwraca {day_type: model}
-    (model pamieta swoje `feature_names_`). ``as_of_date`` wlacza filtr finalnosci targetu na
-    puli dat treningowych (jak w backtescie). ``per_day_type`` mozna nadpisac (np. w testach z
-    malym n_history)."""
     per_day_type = per_day_type or PER_DAY_TYPE
     models: dict[str, D1Model] = {}
     for dt, cfg in per_day_type.items():
@@ -63,9 +59,6 @@ def forecast_day(
     cutoff_hour: int = 20,
     exec_ts: pd.Timestamp | None = None,
 ) -> pd.DataFrame:
-    """Prognoza D-1 wszystkich kwadransow ``target_date`` (formulacja "absolute"). Wybiera model
-    po typie dnia, uzywa jego zapisanych `feature_names_`. Zwraca append-only-gotowa ramke z
-    metadanymi (decision_ts = cutoff 20:00 D-1, model_version, exec)."""
     holidays = polish_holidays_set([pd.Timestamp(target_date).year])
     dt_name = day_type(pd.Series([pd.Timestamp(target_date)]), holidays).iloc[0]
     if dt_name not in models:
@@ -90,9 +83,6 @@ def forecast_day(
 
 
 def append_forecasts(forecasts: pd.DataFrame, path: str) -> int:
-    """Dopisz prognozy do APPEND-ONLY magazynu (parquet). Klucz niezmiennosci:
-    (date_cet, interval_index, decision_ts, model_version). Wiersze o kluczu juz obecnym sa
-    POMIJANE (pierwsza zapisana prognoza jest niezmienna); zwraca liczbe faktycznie dopisanych."""
     df = forecasts.copy()
     df["ID"] = (
         df["date_cet"].astype(str) + "|"
