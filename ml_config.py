@@ -9,9 +9,6 @@ from config_models import (
 
 MODEL_VERSION = "d1_absolute_v1"
 
-MODELS_DIR = "models"
-METRICS_FILENAME = "last_metrics.json"
-
 N_HISTORY_OPTIONS = [15, 30]
 
 DEFAULT_N_HISTORY = {"saturday": 15, "sunday": 15}

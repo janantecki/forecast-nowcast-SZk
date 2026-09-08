@@ -1,5 +1,4 @@
 
-import os
 from pathlib import Path
 import sys
 import unittest
@@ -44,7 +43,7 @@ class ModularPipelineTests(unittest.TestCase):
 
     def test_public_interface_is_reachable_from_its_module(self):
         expected_locations = {
-            main: ["backtest", "train", "predict", "nowcast_backtest", "publish"],
+            main: ["backtest", "nowcast_backtest", "publish"],
             features: ["build_pit_table_cached", "build_nowcast_inputs", "assemble_nowcast_table"],
             analysis: ["run_analysis", "run_nowcast_backtest", "nowcast_backtest_report"],
             production: ["build_publish_frame", "nowcast_for_date", "resolve_target_date"],
@@ -345,7 +344,7 @@ class InferenceTests(unittest.TestCase):
                 })
         return pd.DataFrame(rows)
 
-    def test_train_forecast_and_append_only_store(self):
+    def test_train_models_and_forecast_day(self):
         from utils import inference
 
         dates = list(pd.bdate_range("2026-03-02", periods=8).strftime("%Y-%m-%d"))
@@ -364,15 +363,6 @@ class InferenceTests(unittest.TestCase):
         for col in ["y_pred_d1", "day_type", "decision_ts", "model_version"]:
             self.assertIn(col, fc.columns)
         self.assertEqual(fc["day_type"].iloc[0], "workday")
-
-        import tempfile
-        store = os.path.join(tempfile.mkdtemp(), "forecasts.parquet")
-        self.assertEqual(inference.append_forecasts(fc, store), 4)      # first write
-        self.assertEqual(inference.append_forecasts(fc, store), 0)      # idempotent (immutable)
-        fc2 = fc.copy()
-        fc2["decision_ts"] = fc2["decision_ts"] + pd.Timedelta(hours=1)  # later decision -> new rows
-        self.assertEqual(inference.append_forecasts(fc2, store), 4)
-        self.assertEqual(len(pd.read_parquet(store)), 8)
 
 
 if __name__ == "__main__":

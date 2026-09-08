@@ -1,20 +1,15 @@
 from __future__ import annotations
 
-import json
-import os
-
 import pandas as pd
 
-from config import CACHE_DIR, TZ
-from ml_config import METRICS_FILENAME, MODEL_VERSION, MODELS_DIR, PER_DAY_TYPE
+from ml_config import MODEL_VERSION, PER_DAY_TYPE
 from utils.backtesting import build_training_rows
 from utils.data_processing import (
     build_cutoff_map,
     dates_of_type,
     day_type_of,
 )
-from utils.features import build_pit_table, build_pit_table_cached
-from utils.model import D1Model, model_path
+from utils.model import D1Model
 
 
 def _varying_columns(features: pd.DataFrame) -> list[str]:
@@ -68,87 +63,3 @@ def forecast_day(
     out["model_version"] = MODEL_VERSION
     out["exec_datetime_cet"] = exec_ts
     return out.reset_index(drop=True)
-
-
-def append_forecasts(forecasts: pd.DataFrame, path: str) -> int:
-    df = forecasts.copy()
-    df["ID"] = (
-        df["date_cet"].astype(str) + "|"
-        + df["interval_index"].astype(str) + "|"
-        + df["decision_ts"].astype(str) + "|"
-        + df["model_version"].astype(str)
-    )
-    if os.path.exists(path):
-        existing = pd.read_parquet(path)
-        fresh = df[~df["ID"].isin(set(existing["ID"]))]
-        combined = pd.concat([existing, fresh], ignore_index=True)
-    else:
-        fresh = df
-        combined = df
-    combined.to_parquet(path)
-    return int(len(fresh))
-
-
-def train_and_save(
-    start: str,
-    end: str,
-    cutoff_hour: int = 20,
-    force_refresh: bool = False,
-) -> dict:
-    """Fit the per-day-type D-1 models over [start, end] and save them with their metrics.
-
-    :param force_refresh: rebuild the PIT feature cache from source
-    :return: training summary written next to the models
-    """
-    pit_table = build_pit_table_cached(
-        start, end, cutoff_hour=cutoff_hour, force_refresh=force_refresh
-    )
-    models = train_models(pit_table, as_of_date=end)
-    if not models:
-        raise RuntimeError("not enough settled history to train any day type")
-
-    os.makedirs(MODELS_DIR, exist_ok=True)
-    for day_type_name, model in models.items():
-        model.save(model_path(day_type_name))
-    summary = {
-        "model_version": MODEL_VERSION,
-        "trained_day_types": sorted(models),
-        "as_of": str(end),
-        "n_features": {dt: len(m.feature_names_ or []) for dt, m in models.items()},
-    }
-    with open(os.path.join(MODELS_DIR, METRICS_FILENAME), "w", encoding="utf-8") as f:
-        json.dump(summary, f, ensure_ascii=False, indent=2)
-    return summary
-
-
-def predict_day(
-    target_date: str,
-    history_days: int = 14,
-    cutoff_hour: int = 20,
-    store_path: str | None = None,
-) -> tuple[pd.DataFrame, int, str]:
-    """Forecast one delivery day from the saved models and append it to the local store.
-
-    :param history_days: calendar days of features downloaded before the target date
-    :return: forecast rows, number of appended rows, store path
-    """
-    store_path = store_path or os.path.join(CACHE_DIR, "forecasts_appendonly.parquet")
-    start = (pd.Timestamp(target_date) - pd.Timedelta(days=history_days)).strftime("%Y-%m-%d")
-    pit_table = build_pit_table(start, target_date, cutoff_hour=cutoff_hour)
-
-    models = {
-        dt: D1Model.load(model_path(dt))
-        for dt in PER_DAY_TYPE
-        if os.path.exists(model_path(dt))
-    }
-    if not models:
-        raise RuntimeError("no saved models -- run `train` first")
-
-    forecasts = forecast_day(
-        pit_table,
-        target_date,
-        models,
-        cutoff_hour=cutoff_hour,
-        exec_ts=pd.Timestamp.now(tz=TZ),
-    )
-    return forecasts, append_forecasts(forecasts, store_path), store_path
