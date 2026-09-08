@@ -3,7 +3,6 @@ import os
 from pathlib import Path
 import sys
 import unittest
-import warnings
 
 import numpy as np
 import pandas as pd
@@ -28,8 +27,6 @@ from config_models import BacktestConfiguration, DatesConfiguration  # noqa: E40
 
 
 PIT_CACHE = PROJECT_DIR / "data_cache" / "pit_features_2025-08-07_2026-08-07_20.parquet"
-FOLDS_CACHE = PROJECT_DIR / "data_cache" / "fold_records_honest_12mo.parquet"
-COMPARE_CACHE = PROJECT_DIR / "data_cache" / "compare_df_honest_12mo.parquet"
 
 
 class ModularPipelineTests(unittest.TestCase):
@@ -54,7 +51,6 @@ class ModularPipelineTests(unittest.TestCase):
             data_processing: ["feature_columns", "_to_tz_aware"],
             backtesting: [
                 "walk_forward_backtest",
-                "run_full_backtest",
                 "compare_to_baseline",
                 "build_honest_fold_records",
             ],
@@ -81,7 +77,7 @@ class ModularPipelineTests(unittest.TestCase):
             pit_table.duplicated(["date_cet", "interval_index"]).any()
         )
 
-        features = data_processing.feature_columns("full", pit_table)
+        features = data_processing.feature_columns(pit_table)
         self.assertEqual(len(features), 36)
         forbidden = {
             config_models.TARGET_COL,
@@ -129,22 +125,6 @@ class ModularPipelineTests(unittest.TestCase):
         absolute_hours = data_processing._abs_hour(repeated_hour)
         self.assertEqual(absolute_hours.nunique(), 2)
         self.assertEqual(absolute_hours.dt.hour.tolist(), [2, 2])
-
-    @unittest.skipUnless(
-        os.environ.get("RUN_INTEGRATION_TESTS") == "1"
-        and FOLDS_CACHE.exists()
-        and COMPARE_CACHE.exists(),
-        "set RUN_INTEGRATION_TESTS=1 to verify cached metrics",
-    )
-    def test_cached_metrics_match_golden_results(self):
-        warnings.filterwarnings("ignore")
-        folds = pd.read_parquet(FOLDS_CACHE)
-        expected = pd.read_parquet(COMPARE_CACHE)
-        actual = backtesting.compare_to_baseline(folds)
-        keys = ["day_type", "n_history", "feature_set"]
-        actual = actual.sort_values(keys).reset_index(drop=True)
-        expected = expected.sort_values(keys).reset_index(drop=True)
-        pd.testing.assert_frame_equal(actual, expected)
 
 
 class AsofLabelTests(unittest.TestCase):
@@ -294,7 +274,7 @@ class AsofLabelTests(unittest.TestCase):
         pit, prog = self._synth_pit(dates)
         diagnostics = []
         folds = backtesting.walk_forward_backtest(
-            pit, "workday", 5, "full",
+            pit, "workday", 5,
             as_of_date="2027-01-01", min_age_days=4,
             prognoza_d_table=prog, asof_labels=True, diagnostics_sink=diagnostics,
         )
@@ -315,10 +295,10 @@ class AsofLabelTests(unittest.TestCase):
         pit, prog = self._synth_pit(dates)
         common = dict(as_of_date="2027-01-01", min_age_days=4, prognoza_d_table=prog)
         folds_plain = backtesting.walk_forward_backtest(
-            pit, "workday", 2, "full", asof_labels=False, **common
+            pit, "workday", 2, asof_labels=False, **common
         )
         folds_asof = backtesting.walk_forward_backtest(
-            pit, "workday", 2, "full", asof_labels=True, **common
+            pit, "workday", 2, asof_labels=True, **common
         )
         merged = folds_plain.merge(
             folds_asof, on=["date_cet", "interval_index"], suffixes=("_plain", "_asof")
@@ -340,7 +320,7 @@ class AsofLabelTests(unittest.TestCase):
             "hour": [0, 0], "is_holiday": [False, False],
             "bpkd__x": [5.0, 6.0],
         })
-        feats = data_processing.feature_columns("full", df)
+        feats = data_processing.feature_columns(df)
         self.assertNotIn("prognoza_d", feats)
         self.assertNotIn(config_models.INTRADAY_FORECAST_COL, feats)
         self.assertIn(config_models.BASE_FORECAST_COL, feats)

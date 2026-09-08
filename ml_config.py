@@ -59,28 +59,6 @@ NOWCAST_RIDGE_ALPHAS = (1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0)
 BPKD_DELTA_FEATURES = [f"bpkd_delta_{c.removeprefix('bpkd_')}" for c in BPKD_RENAME.values()]
 PK5_DELTA_FEATURES = [f"pk5_delta_{c.removeprefix('pk5_')}" for c in PK5_RENAME.values()]
 
-IDA_FEATURES = ["ida2_price", "ida3_price", "ida3_minus_ida2"]
-
-NOWCAST_FEATURES = [
-    "lead_min", "run_step", "n_published",
-    "interval_index", "hour", "interval_sin", "interval_cos",
-    "month_sin", "month_cos", "doy_sin", "doy_cos", "is_holiday",
-    BASE_FORECAST_COL, "y_pred_d1",
-    *BPKD_DELTA_FEATURES,
-    *PK5_DELTA_FEATURES,
-    "gap_d1_last", "gap_d1_mean", "gap_own_last", "gap_own_mean",
-    *IDA_FEATURES,
-]
-
-NOWCAST_FEATURES_MIN = [
-    "lead_min", "n_published", "gap_own_mean", "gap_own_last",
-    "interval_sin", "interval_cos", "hour",
-]
-
-NOWCAST_FEATURES_DELTAS = (
-    NOWCAST_FEATURES_MIN + BPKD_DELTA_FEATURES + PK5_DELTA_FEATURES + IDA_FEATURES
-)
-
 # production ols_ridge: deviations only, where 0 means "no information"
 NOWCAST_FEATURES_RIDGE = (
     ["gap_own_mean", "gap_own_last"]
@@ -89,7 +67,6 @@ NOWCAST_FEATURES_RIDGE = (
 )
 
 DEFAULT_BACKTEST_CONFIGURATION = BacktestConfiguration(
-    feature_set_name="full",
     day_types=tuple(DAY_TYPES),
     n_history_options=tuple(N_HISTORY_OPTIONS),
 )

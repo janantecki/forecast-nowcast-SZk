@@ -2,105 +2,35 @@ import numpy as np
 import pandas as pd
 import os
 
-from config import TARGET_COL, BASE_FORECAST_COL, CACHE_DIR, TZ, PROGNOZA_D_PUB_LAG_MIN
+from config import (
+    BPKD_ASOF_CACHE_FILENAME,
+    CACHE_DIR,
+    NOWCAST_VARIANT,
+    PK5_ASOF_CACHE_FILENAME,
+    TZ,
+)
+from config_models import (
+    BASE_FORECAST_COL,
+    BPKD_FEATURE_COLS,
+    BPKD_RENAME,
+    PK5_FEATURE_COLS,
+    PK5_RENAME,
+    PROGNOZA_D_PUB_LAG_MIN,
+    REDOZE_COLS,
+    TARGET_COL,
+)
+from ml_config import (
+    NOWCAST_FEATURES_RIDGE,
+    NOWCAST_LEAD_BUCKETS,
+    NOWCAST_RIDGE_ALPHAS,
+    NOWCAST_SOFAR_K,
+)
 from utils.backtesting import select_rolling_instances
 from utils.data_processing import build_training_target_asof
-from utils.model import make_model, make_nowcast_model
-
-NOWCAST_TRAIN_N_HISTORY = {"workday": 30, "saturday": 15, "sunday": 15}
-
-NOWCAST_SOFAR_K = 8  # ile ostatnich opublikowanych interwalow wchodzi do cech "biezacego bledu doby"
-
-BPKD_DELTA_FEATURES = [
-    "bpkd_delta_zapotrzebowanie", "bpkd_delta_rezerwa_ponad", "bpkd_delta_rezerwa_ponizej",
-    "bpkd_delta_pv", "bpkd_delta_wiatr",
-]
-
-PK5_DELTA_FEATURES = [
-    "pk5_delta_zapotrzebowanie", "pk5_delta_rezerwa_wymagana", "pk5_delta_nadwyzka",
-    "pk5_delta_moc_dyspozycyjna", "pk5_delta_moc_dyspozycyjna_dla_osp",
-    "pk5_delta_saldo_wymiany", "pk5_delta_obowiazki_mocowe", "pk5_delta_wiatr", "pk5_delta_pv",
-]
-
-IDA_FEATURES = ["ida2_price", "ida3_price", "ida3_minus_ida2"]
-
-REDOZE_COLS = ["redoze_fw_sys", "redoze_pv_sys", "redoze_fw_bal", "redoze_pv_bal"]
-
-NOWCAST_FEATURES = [
-    "lead_min", "run_step", "n_published",
-    "interval_index", "hour", "interval_sin", "interval_cos",
-    "month_sin", "month_cos", "doy_sin", "doy_cos", "is_holiday",
-    BASE_FORECAST_COL, "y_pred_d1",
-    *BPKD_DELTA_FEATURES,
-    *PK5_DELTA_FEATURES,
-    "gap_d1_last", "gap_d1_mean", "gap_own_last", "gap_own_mean",
-    *IDA_FEATURES,
-]
-
-NOWCAST_FEATURES_MIN = ["lead_min", "n_published", "gap_own_mean", "gap_own_last",
-                        "interval_sin", "interval_cos", "hour"]
-
-NOWCAST_FEATURES_DELTAS = NOWCAST_FEATURES_MIN + BPKD_DELTA_FEATURES + PK5_DELTA_FEATURES + IDA_FEATURES
-
-NOWCAST_FEATURES_RIDGE = (
-    ["gap_own_mean", "gap_own_last"]
-    + BPKD_DELTA_FEATURES + PK5_DELTA_FEATURES + REDOZE_COLS
-    + ["ida2_minus_rdn"]
-)
-
-NOWCAST_LEAD_BUCKETS = (30, 60, 180, 360, 1440)
-
-_BPKD_RENAME = {
-    "zapotrzebowanie_na_moc_KSE[MW]": "bpkd_zapotrzebowanie",
-    "rezerwa_mocy_ponad_zapotrzebowanie[MW]": "bpkd_rezerwa_ponad",
-    "rezerwa_mocy_ponizej_zapotrzebowania[MW]": "bpkd_rezerwa_ponizej",
-    "sumaryczna_generacja_zrodel_fotowoltaicznych[MW]": "bpkd_pv",
-    "sumaryczna_generacja_zrodel_wiatrowych[MW]": "bpkd_wiatr",
-}
-
-BPKD_ASOF_CACHE_FILENAME = "bpkd_intraday_asof15min_12mo.parquet"
-
-_PK5_RENAME = {
-    "prognozowane_zapotrzebowanie_sieci[MW]": "pk5_zapotrzebowanie",
-    "wymagana_rezerwa_mocy_OSP[MW]": "pk5_rezerwa_wymagana",
-    "nadwyzka_mocy_dostepna_dla_OSP[MW]": "pk5_nadwyzka",
-    "moc_dyspozycyjna_JW_i_magazynow_energii_swiadczacych_uslugi_bilansujace_w_ramach_RB[MW]": "pk5_moc_dyspozycyjna",
-    "moc_dyspozycyjna_JW_i_magazynow_energii_swiadczacych_uslugi_bilansujace_w_ramach_RB_dostepna_dla_OSP[MW]": "pk5_moc_dyspozycyjna_dla_osp",
-    "planowane_saldo_wymiany_miedzysystemowej[MW]": "pk5_saldo_wymiany",
-    "obowiazki_mocowe_wszystkich_jednostek_rynku_mocy[MW]": "pk5_obowiazki_mocowe",
-    "prognozowana_sumaryczna_generacja_zrodel_wiatrowych[MW]": "pk5_wiatr",
-    "prognozowana_sumaryczna_generacja_zrodel_fotowoltaicznych[MW]": "pk5_pv",
-}
-
-PK5_ASOF_CACHE_FILENAME = "pk5_intraday_asof15min_12mo.parquet"
 
 
 def _lead_bucket_index(lead_min):
     return np.searchsorted(NOWCAST_LEAD_BUCKETS, lead_min, side="right")
-
-
-def _fit_ols_beta(train, resid=None):
-    if resid is None:
-        resid = (train[TARGET_COL] - train["y_pred_d1"]).to_numpy()
-    else:
-        resid = np.asarray(resid, dtype=float)
-    gap = train["gap_own_mean"].to_numpy()
-    bucket = _lead_bucket_index(train["lead_min"].to_numpy())
-    betas = {}
-    for b in range(len(NOWCAST_LEAD_BUCKETS)):
-        m = (bucket == b) & ~np.isnan(gap) & ~np.isnan(resid)
-        betas[b] = float(np.sum(gap[m] * resid[m]) / np.sum(gap[m] ** 2)) if m.sum() >= 20 else 0.0
-    return betas
-
-
-def _predict_ols_beta(betas, test):
-    gap = test["gap_own_mean"].fillna(0).to_numpy()
-    bucket = _lead_bucket_index(test["lead_min"].to_numpy())
-    beta_vec = np.array([betas[b] for b in bucket])
-    return test["y_pred_d1"].to_numpy() + beta_vec * gap
-
-
-NOWCAST_RIDGE_ALPHAS = (1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0)
 
 
 def _select_alpha_grouped(X, y, groups, alphas=NOWCAST_RIDGE_ALPHAS):
@@ -175,7 +105,6 @@ def _run_timestamps_for_dates(dates, tz=TZ):
 
 def build_bpkd_asof_table(df_bpkd, pit_grid, cutoff_hour=20, tz=TZ):
     from utils.data_processing import _to_tz_aware, build_cutoff_map
-    from config import BPKD_FEATURE_COLS
 
     value_cols = [c for c in BPKD_FEATURE_COLS if c in df_bpkd.columns]
     raw = df_bpkd[["datetime_timezone", "exec_datetime_cet"] + value_cols].copy()
@@ -229,7 +158,7 @@ def build_bpkd_asof_table(df_bpkd, pit_grid, cutoff_hour=20, tz=TZ):
         direction="backward",
     )
     merged = merged.drop(columns=["_query_ts", "exec_datetime_cet", "datetime_timezone"])
-    return merged.rename(columns=_BPKD_RENAME)
+    return merged.rename(columns=BPKD_RENAME)
 
 
 def load_bpkd_intraday_cache(filename=BPKD_ASOF_CACHE_FILENAME):
@@ -242,7 +171,6 @@ def load_bpkd_intraday_cache(filename=BPKD_ASOF_CACHE_FILENAME):
 
 def build_pk5_asof_table(df_pk5, pit_grid, cutoff_hour=20, tz=TZ):
     from utils.data_processing import _abs_hour, _to_tz_aware, build_cutoff_map
-    from config import PK5_FEATURE_COLS
 
     value_cols = [c for c in PK5_FEATURE_COLS if c in df_pk5.columns]
     raw = df_pk5[["datetime_timezone", "exec_datetime_cet"] + value_cols].copy()
@@ -295,7 +223,7 @@ def build_pk5_asof_table(df_pk5, pit_grid, cutoff_hour=20, tz=TZ):
         direction="backward",
     )
     merged = merged.drop(columns=["_query_ts", "exec_datetime_cet", "_abs_hour", "datetime_timezone"])
-    return merged.rename(columns=_PK5_RENAME)
+    return merged.rename(columns=PK5_RENAME)
 
 
 def load_pk5_intraday_cache(filename=PK5_ASOF_CACHE_FILENAME):
@@ -419,7 +347,7 @@ def build_nowcast_table(pit_table, fold_records, bpkd_asof, prognoza_d_table, id
     rows = rows.merge(asof, on=["date_cet", "interval_index", "run_step"], how="left")
     base_snap = bpkd_asof[bpkd_asof["asof_step"] == -1].drop(columns=["asof_step"])
     rows = rows.merge(base_snap, on=["date_cet", "interval_index"], how="left", suffixes=("", "_d1snap"))
-    for c in _BPKD_RENAME.values():
+    for c in BPKD_RENAME.values():
         rows[f"bpkd_delta_{c.removeprefix('bpkd_')}"] = rows[c] - rows[f"{c}_d1snap"]
 
     if pk5_asof is not None:
@@ -429,7 +357,7 @@ def build_nowcast_table(pit_table, fold_records, bpkd_asof, prognoza_d_table, id
         rows = rows.merge(
             pk5_base_snap, on=["date_cet", "interval_index"], how="left", suffixes=("", "_d1snap")
         )
-        for c in _PK5_RENAME.values():
+        for c in PK5_RENAME.values():
             rows[f"pk5_delta_{c.removeprefix('pk5_')}"] = rows[c] - rows[f"{c}_d1snap"]
 
     rdn_col = "rdn__dayahead_price[EUR/MWh]"
@@ -441,9 +369,9 @@ def build_nowcast_table(pit_table, fold_records, bpkd_asof, prognoza_d_table, id
     return rows
 
 
-def walk_forward_nowcast_backtest(nowcast_table, day_type_name, n_history, variant="ols_beta",
-                                   features=None, asof_labels=False, prognoza_d_table=None,
-                                   diagnostics_sink=None):
+def walk_forward_nowcast_backtest(nowcast_table, day_type_name, n_history,
+                                  variant=NOWCAST_VARIANT, asof_labels=False,
+                                  prognoza_d_table=None, diagnostics_sink=None):
     dates = sorted(nowcast_table.loc[
         (nowcast_table["day_type"] == day_type_name) & nowcast_table[TARGET_COL].notna(), "date_cet"
     ].unique())
@@ -483,7 +411,7 @@ def walk_forward_nowcast_backtest(nowcast_table, day_type_name, n_history, varia
         train = train[ok]
         resid = resid_full[ok]
 
-        y_pred = _apply_nowcast_variant(train, test, resid, variant, features)
+        y_pred = _apply_nowcast_variant(train, test, resid, variant)
 
         fold = test[["date_cet", "interval_index", "run_step", "lead_min",
                      "gap_own_mean", "gap_own_last",
@@ -496,36 +424,21 @@ def walk_forward_nowcast_backtest(nowcast_table, day_type_name, n_history, varia
     return pd.concat(records, ignore_index=True) if records else pd.DataFrame()
 
 
-def _apply_nowcast_variant(train, test, resid, variant, features=None):
+def _apply_nowcast_variant(train, test, resid, variant):
+    """Apply the correction of one variant on top of the frozen D-1 forecast.
+
+    :param variant: "ols_ridge" (production) or "static" (backtest baseline, no correction)
+    :return: nowcast prediction per test row
+    """
     if variant == "static":
         return test["y_pred_d1"].to_numpy()
-    if variant == "last_gap":
-        return test["y_pred_d1"].to_numpy() + test["gap_own_last"].fillna(0).to_numpy()
-    if variant == "ols_beta":
-        return _predict_ols_beta(_fit_ols_beta(train, resid=resid), test)
     if variant == "ols_ridge":
-        feats = features if features is not None else NOWCAST_FEATURES_RIDGE
-        return _ridge_correction(train, test, resid, feats)
-    if variant in ("hgbr_min", "hgbr_deltas", "hgbr_full", "hgbr_custom"):
-        feats = features if features is not None else {
-            "hgbr_min": NOWCAST_FEATURES_MIN,
-            "hgbr_deltas": NOWCAST_FEATURES_DELTAS,
-            "hgbr_full": NOWCAST_FEATURES,
-        }[variant]
-        # Drop columns with no usable variance in THIS training slice (all-NaN or
-        # constant) -- HGBR's binning raises on an all-NaN feature. Sparse sources
-        # like redoze_*_sys are frequently all-NaN for a given fold's window.
-        feats = [c for c in feats if train[c].notna().any() and train[c].nunique(dropna=True) > 1]
-        mk = make_model if variant == "hgbr_full" else make_nowcast_model
-        assert not np.isnan(np.asarray(resid, dtype=float)).any(), "resid ma NaN po maskowaniu"
-        model = mk().fit(train[feats], resid)
-        return test["y_pred_d1"].to_numpy() + model.predict(test[feats])
+        return _ridge_correction(train, test, resid, NOWCAST_FEATURES_RIDGE)
     raise ValueError(variant)
 
 
 def nowcast_live(nowcast_table, day_type_name, target_date, n_history,
-                 variant="ols_ridge", features=None, asof_labels=True,
-                 prognoza_d_table=None):
+                 variant=NOWCAST_VARIANT, asof_labels=True, prognoza_d_table=None):
     td = pd.Timestamp(target_date).strftime("%Y-%m-%d")
     settled = sorted(nowcast_table.loc[
         (nowcast_table["day_type"] == day_type_name)
@@ -562,7 +475,7 @@ def nowcast_live(nowcast_table, day_type_name, target_date, n_history,
     train = train[ok]
     resid = resid_full[ok]
 
-    test["y_pred_nowcast"] = _apply_nowcast_variant(train, test, resid, variant, features)
+    test["y_pred_nowcast"] = _apply_nowcast_variant(train, test, resid, variant)
     test["day_type"] = day_type_name
     test["n_history"] = n_history
     test["variant"] = variant

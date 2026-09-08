@@ -600,25 +600,15 @@ def climatology_asof(
     return pd.DataFrame(rows, columns=["date_cet", "interval_index", "climatology"])
 
 
-def feature_columns(
-    feature_set_name: str,
-    pit_table: pd.DataFrame,
-) -> list[str]:
-    sk_feature_columns = [
+def feature_columns(pit_table: pd.DataFrame) -> list[str]:
+    """Model features: calendar, the PSE D-1 forecast and every merged source column.
+
+    :param pit_table: point-in-time feature table
+    :return: feature column names present in pit_table
+    """
+    columns = list(CALENDAR_FEATURE_COLS) + [
         column for column in SK_FORECAST_COLS if column in pit_table.columns
     ]
-    columns = list(CALENDAR_FEATURE_COLS) + sk_feature_columns
-    if feature_set_name.startswith("full"):
-        excluded_source = (
-            None
-            if feature_set_name == "full"
-            else feature_set_name[len("full_minus_") :]
-        )
-        for source_name, prefix in SOURCE_PREFIXES.items():
-            if source_name != excluded_source:
-                columns += [
-                    column
-                    for column in pit_table.columns
-                    if column.startswith(prefix)
-                ]
+    for prefix in SOURCE_PREFIXES.values():
+        columns += [column for column in pit_table.columns if column.startswith(prefix)]
     return [column for column in columns if column in pit_table.columns]

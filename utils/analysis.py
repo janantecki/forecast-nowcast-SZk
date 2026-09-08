@@ -5,7 +5,7 @@ import os
 
 import pandas as pd
 
-from config import CACHE_DIR
+from config import CACHE_DIR, NOWCAST_VARIANT
 from config_models import DAY_TYPES, BacktestConfiguration, DatesConfiguration
 from ml_config import DEFAULT_BACKTEST_CONFIGURATION, NOWCAST_TRAIN_N_HISTORY
 from utils import nowcast
@@ -34,7 +34,6 @@ def run_configured_backtest(
             pit_table,
             day_type_name,
             n_history,
-            backtest_configuration.feature_set_name,
         )
         for day_type_name in backtest_configuration.day_types
         for n_history in backtest_configuration.n_history_options
@@ -68,7 +67,7 @@ def run_nowcast_backtest(
     start: str,
     end: str,
     cutoff_hour: int = 20,
-    variant: str = "ols_ridge",
+    variant: str = NOWCAST_VARIANT,
     force_refresh_caches: bool = False,
     store_path: str | None = None,
 ) -> pd.DataFrame:
@@ -119,7 +118,7 @@ def run_nowcast_backtest(
     return folds
 
 
-def nowcast_backtest_report(folds: pd.DataFrame, variant: str) -> str:
+def nowcast_backtest_report(folds: pd.DataFrame, variant: str = NOWCAST_VARIANT) -> str:
     """Format MAE per lead bucket and the day-to-day significance of one run.
 
     :param folds: fold records returned by run_nowcast_backtest

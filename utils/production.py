@@ -25,7 +25,7 @@ from utils.features import (
 )
 from utils.inference import forecast_day, train_models
 
-FOLD_KEY_COLUMNS = ["day_type", "n_history", "feature_set", "model_version", "cutoff_hour"]
+FOLD_KEY_COLUMNS = ["day_type", "n_history", "model_version", "cutoff_hour"]
 
 
 def resolve_target_date(date_arg: str) -> str:
@@ -71,7 +71,6 @@ def _with_live_fold(fold_records: pd.DataFrame, live_forecast: pd.DataFrame) -> 
 def nowcast_for_date(
     target_date: str,
     history_days: int | None = None,
-    variant: str = "ols_ridge",
     cutoff_hour: int = 20,
     force_refresh_caches: bool = False,
     d1_n_history: int | dict | None = None,
@@ -108,7 +107,7 @@ def nowcast_for_date(
     )
 
     models = train_models(
-        pit_table, as_of_date=target_date, feature_set_name="full", per_day_type=d1_config
+        pit_table, as_of_date=target_date, per_day_type=d1_config
     )
     if not models:
         raise RuntimeError("not enough settled history to train the D-1 models")
@@ -129,7 +128,6 @@ def nowcast_for_date(
         dt_target,
         target_date,
         nowcast_n[dt_target],
-        variant=variant,
         asof_labels=True,
         prognoza_d_table=inputs.prognoza_d,
     )
@@ -176,7 +174,6 @@ def _cached_variant_folds(
     as_of_date: str,
     prognoza_d: pd.DataFrame,
     cutoff_hour: int = 20,
-    feature_set_name: str = "full",
 ) -> pd.DataFrame:
     """Settled D-1 folds of one variant, computing and caching only the missing dates.
 
@@ -184,11 +181,12 @@ def _cached_variant_folds(
     """
     path = os.path.join(CACHE_DIR, D1_FOLDS_CACHE_FILENAME)
     cached = pd.read_parquet(path) if os.path.exists(path) else pd.DataFrame()
+    # caches written before the feature set became a constant carry an extra column
+    cached = cached.drop(columns=["feature_set"], errors="ignore")
     subset = (
         cached[
             (cached["day_type"] == day_type_name)
             & (cached["n_history"] == n_history)
-            & (cached["feature_set"] == feature_set_name)
             & (cached["model_version"] == MODEL_VERSION)
             & (cached["cutoff_hour"] == cutoff_hour)
         ]
@@ -204,7 +202,6 @@ def _cached_variant_folds(
             pit_table,
             day_type_name,
             n_history,
-            feature_set_name,
             model_params=model_params,
             as_of_date=as_of_date,
             prognoza_d_table=prognoza_d,
@@ -216,7 +213,6 @@ def _cached_variant_folds(
             fresh = fresh[["date_cet", "interval_index", "y_pred"]].copy()
             fresh["day_type"] = day_type_name
             fresh["n_history"] = n_history
-            fresh["feature_set"] = feature_set_name
             fresh["model_version"] = MODEL_VERSION
             fresh["cutoff_hour"] = cutoff_hour
             os.makedirs(CACHE_DIR, exist_ok=True)
@@ -237,7 +233,6 @@ def _variant_nowcast_boards(
     inputs: NowcastInputs,
     target_date: str,
     dt_target: str,
-    nowcast_variant: str,
     cutoff_hour: int,
     exec_ts: pd.Timestamp,
 ) -> dict[int, pd.DataFrame]:
@@ -267,7 +262,6 @@ def _variant_nowcast_boards(
                 dt_target,
                 target_date,
                 n_train,
-                variant=nowcast_variant,
                 asof_labels=True,
                 prognoza_d_table=inputs.prognoza_d,
             )
@@ -284,7 +278,6 @@ def build_publish_frame(
     target_date: str = "today",
     history_days: int | None = None,
     cutoff_hour: int = 20,
-    nowcast_variant: str = "ols_ridge",
     force_refresh_caches: bool = False,
 ) -> pd.DataFrame:
     """Build the dense per-interval frame published to Mongo.
@@ -334,7 +327,6 @@ def build_publish_frame(
             inputs,
             target_date,
             dt_target,
-            nowcast_variant=nowcast_variant,
             cutoff_hour=cutoff_hour,
             exec_ts=exec_ts,
         )

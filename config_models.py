@@ -109,13 +109,10 @@ class DatesConfiguration:
 
 @dataclass(frozen=True)
 class BacktestConfiguration:
-    feature_set_name: str = "full"
     day_types: tuple[DayType, ...] = DAY_TYPES
     n_history_options: tuple[int, ...] = (15, 30)
 
     def __post_init__(self) -> None:
-        if not self.feature_set_name:
-            raise ValueError("feature_set_name cannot be empty")
         if not self.day_types or not set(self.day_types) <= set(DAY_TYPES):
             raise ValueError(f"day_types must be a non-empty subset of {DAY_TYPES}")
         if not self.n_history_options or any(n <= 0 for n in self.n_history_options):

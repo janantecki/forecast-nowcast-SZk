@@ -16,6 +16,9 @@ BPKD_ASOF_CACHE_FILENAME = "bpkd_intraday_asof15min_12mo.parquet"
 PK5_ASOF_CACHE_FILENAME = "pk5_intraday_asof15min_12mo.parquet"
 D1_FOLDS_CACHE_FILENAME = "d1_folds_variants.parquet"
 
+# validated production setup, not a CLI choice: Ridge correction on deviation features
+NOWCAST_VARIANT = "ols_ridge"
+
 PUBLISH_D1_N_HISTORY_VARIANTS = [15, 30, 60, 90]
 
 D1_VALUE_COLUMN_PREFIX = "forecast_d1_"

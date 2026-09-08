@@ -25,7 +25,6 @@ def train_models(
     pit_history: pd.DataFrame,
     as_of_date: str | pd.Timestamp | None = None,
     min_age_days: int | None = None,
-    feature_set_name: str = "full",
     per_day_type: dict | None = None,
 ) -> dict[str, D1Model]:
     per_day_type = per_day_type or PER_DAY_TYPE
@@ -37,9 +36,7 @@ def train_models(
         if len(dates) < cfg["n_history"]:
             continue  # not enough settled history of that day type
         train_dates = dates[-cfg["n_history"]:]
-        features, target, _ = build_training_rows(
-            train_dates, pit_history, feature_set_name
-        )
+        features, target, _ = build_training_rows(train_dates, pit_history)
         varying = _varying_columns(features)
         model = D1Model(**(cfg["model_params"] or {})).fit(features[varying], target)
         models[dt] = model
@@ -50,7 +47,6 @@ def forecast_day(
     pit_history: pd.DataFrame,
     target_date: str,
     models: dict[str, D1Model],
-    feature_set_name: str = "full",
     cutoff_hour: int = 20,
     exec_ts: pd.Timestamp | None = None,
 ) -> pd.DataFrame:
@@ -59,9 +55,7 @@ def forecast_day(
         raise ValueError(f"no trained model for day type '{dt_name}'")
     model = models[dt_name]
 
-    features, _, rows = build_training_rows(
-        [target_date], pit_history, feature_set_name
-    )
+    features, _, rows = build_training_rows([target_date], pit_history)
     if len(rows) == 0:
         raise ValueError(f"no feature rows for {target_date} in pit_history")
     y_pred = model.predict(features[model.feature_names_])
@@ -100,7 +94,6 @@ def train_and_save(
     end: str,
     cutoff_hour: int = 20,
     force_refresh: bool = False,
-    feature_set: str = "full",
 ) -> dict:
     """Fit the per-day-type D-1 models over [start, end] and save them with their metrics.
 
@@ -110,7 +103,7 @@ def train_and_save(
     pit_table = build_pit_table_cached(
         start, end, cutoff_hour=cutoff_hour, force_refresh=force_refresh
     )
-    models = train_models(pit_table, as_of_date=end, feature_set_name=feature_set)
+    models = train_models(pit_table, as_of_date=end)
     if not models:
         raise RuntimeError("not enough settled history to train any day type")
 
@@ -121,7 +114,6 @@ def train_and_save(
         "model_version": MODEL_VERSION,
         "trained_day_types": sorted(models),
         "as_of": str(end),
-        "feature_set": feature_set,
         "n_features": {dt: len(m.feature_names_ or []) for dt, m in models.items()},
     }
     with open(os.path.join(MODELS_DIR, METRICS_FILENAME), "w", encoding="utf-8") as f:
@@ -133,7 +125,6 @@ def predict_day(
     target_date: str,
     history_days: int = 14,
     cutoff_hour: int = 20,
-    feature_set: str = "full",
     store_path: str | None = None,
 ) -> tuple[pd.DataFrame, int, str]:
     """Forecast one delivery day from the saved models and append it to the local store.
@@ -157,7 +148,6 @@ def predict_day(
         pit_table,
         target_date,
         models,
-        feature_set_name=feature_set,
         cutoff_hour=cutoff_hour,
         exec_ts=pd.Timestamp.now(tz=TZ),
     )

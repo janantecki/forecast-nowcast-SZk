@@ -1,16 +1,8 @@
 import numpy as np
 import pandas as pd
 
-from config import (
-    BASE_FORECAST_COL,
-    DAY_TYPES,
-    TARGET_COL,
-)
-from ml_config import (
-    DEFAULT_N_HISTORY,
-    N_HISTORY_OPTIONS,
-    WORKDAY_REGULARIZED_PARAMS,
-)
+from config_models import BASE_FORECAST_COL, TARGET_COL
+from ml_config import DEFAULT_N_HISTORY, WORKDAY_REGULARIZED_PARAMS
 from utils.data_processing import (
     build_cutoff_map,
     build_training_target_asof,
@@ -36,11 +28,10 @@ def select_rolling_instances(
 def build_training_rows(
     dates: list[str],
     pit_table: pd.DataFrame,
-    feature_set_name: str,
     extra_exclude_cols: list[str] | None = None,
 ) -> tuple[pd.DataFrame, pd.Series, pd.DataFrame]:
     rows = pit_table[pit_table["date_cet"].isin(dates)].copy()
-    columns = feature_columns(feature_set_name, pit_table)
+    columns = feature_columns(pit_table)
     if extra_exclude_cols:
         columns = [
             column for column in columns if column not in extra_exclude_cols
@@ -79,7 +70,6 @@ def walk_forward_backtest(
     pit_table: pd.DataFrame,
     day_type_name: str,
     n_history: int,
-    feature_set_name: str,
     model_params: dict | None = None,
     extra_exclude_cols: list[str] | None = None,
     as_of_date: str | pd.Timestamp | None = None,
@@ -146,16 +136,10 @@ def walk_forward_backtest(
         )
 
         x_train, y_train, train_rows = build_training_rows(
-            train_dates,
-            pit_table,
-            feature_set_name,
-            extra_exclude_cols,
+            train_dates, pit_table, extra_exclude_cols
         )
         x_test, _, test_rows = build_training_rows(
-            [target_date],
-            pit_table,
-            feature_set_name,
-            extra_exclude_cols,
+            [target_date], pit_table, extra_exclude_cols
         )
 
         label_source = None
@@ -218,7 +202,6 @@ def walk_forward_backtest(
         fold["climatology"] = test_rows["climatology"].to_numpy(dtype=float)
         fold["day_type"] = day_type_name
         fold["n_history"] = n_history
-        fold["feature_set"] = feature_set_name
         records.append(fold)
 
     return (
@@ -228,31 +211,8 @@ def walk_forward_backtest(
     )
 
 
-def run_full_backtest(
-    pit_table: pd.DataFrame,
-    feature_set_name: str = "full",
-) -> pd.DataFrame:
-    all_folds = [
-        walk_forward_backtest(
-            pit_table,
-            day_type_name,
-            n_history,
-            feature_set_name,
-        )
-        for day_type_name in DAY_TYPES
-        for n_history in N_HISTORY_OPTIONS
-    ]
-    all_folds = [folds for folds in all_folds if not folds.empty]
-    return (
-        pd.concat(all_folds, ignore_index=True)
-        if all_folds
-        else pd.DataFrame()
-    )
-
-
 def build_honest_fold_records(
     pit_table: pd.DataFrame,
-    feature_set_name: str = "full",
     as_of_date: str | pd.Timestamp | None = None,
     min_age_days: int | None = None,
     prognoza_d_table: pd.DataFrame | None = None,
@@ -271,7 +231,6 @@ def build_honest_fold_records(
             pit_table,
             day_type_name,
             cfg["n_history"],
-            feature_set_name,
             model_params=cfg["model_params"],
             as_of_date=as_of_date,
             min_age_days=min_age_days,
@@ -288,11 +247,7 @@ def compare_to_baseline(fold_records: pd.DataFrame) -> pd.DataFrame:
     from scipy import stats
 
     rows = []
-    group_columns = [
-        "day_type",
-        "n_history",
-        "feature_set",
-    ]
+    group_columns = ["day_type", "n_history"]
     for keys, group in fold_records.groupby(group_columns):
         model_metrics = compute_metrics(group["y_true"], group["y_pred"])
         baseline_metrics = compute_metrics(
