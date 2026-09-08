@@ -67,7 +67,8 @@ Katalog główny:
 |---|---|
 | `config.py` | fakty o danych: nazwy kolumn (w tym enumy SK), strefa czasowa, cache, cykl życia danych (ostateczna wartość SK ~D+4, lag publikacji `prognoza_d` ~30 min) + typowane obiekty konfiguracji CLI |
 | `ml_config.py` | pokrętła modelowe: okna `n_history`, okno klimatologii (30), regularyzacja workday |
-| `main.py` | CLI `backtest` / `train` / `predict` / `nowcast` + orkiestracja: `nowcast_backtest` (walidacja korekty) i `nowcast_today` (live D-1 + nowcast jednego, także nierozliczonego dnia; okno pobierania dobiera się samo z typu dnia) |
+| `main.py` | CLI `backtest` / `train` / `predict` / `nowcast` / `publish` + zapis ramki do Mongo; cała logika siedzi w `utils/` |
+| `config_models.py` | typowane obiekty: enumy nazw kolumn źródeł, konfiguracje CLI, `NowcastInputs` (zestaw źródeł śróddziennych) |
 
 Pakiet `utils/`:
 
@@ -79,6 +80,10 @@ Pakiet `utils/`:
 | `backtesting.py` | walk-forward backtest D-1, budowa wierszy treningowych, metryki, `compare_to_baseline` (PSE + klimatologia), `build_honest_fold_records` (zwalidowana konfiguracja per typ dnia — wsad treningowy nowcastu) |
 | `inference.py` | produkcyjne D-1: `train_models` (model per typ dnia), `forecast_day` (96 kwadransów z metadanymi decyzji), magazyn prognoz „tylko dopisywanie" (raz zapisana prognoza jest niezmienna) |
 | `nowcast.py` | tabela nowcastu (interwał × uruchomienie), warianty korekty, walk-forward korekty, `nowcast_live` (jeden dzień, także nierozliczony — „dzisiaj") i `nowcast_board` (redukcja do 1 wiersza na interwał) |
+| `features.py` | wejścia: tabela point-in-time (z cache parquet), `prognoza_d`, migawki as-of BPKD/PK5, `build_nowcast_inputs` (jedno pobranie na przebieg), okno historii dobierane z typu dnia |
+| `analysis.py` | przebiegi badawcze: `run_analysis` (backtest D-1 + porównanie z PSE), `run_nowcast_backtest` + raport MAE per lead i istotność dzień-do-dnia |
+| `production.py` | przebiegi produkcyjne: `nowcast_for_date` (live D-1 + korekta jednego dnia) i `build_publish_frame` (4 warianty D-1, korekta osobno per wariant, forward-only) |
+| `post_process.py` | kształtowanie ramki do bazy: 1 wiersz na interwał, kolumny `forecast_d1_<n>`/`nowcast_<n>`, kolumny wymagane przez PyXoog i Power BI, dtypy |
 
 
 
@@ -88,4 +93,4 @@ tle prognoz PSE i wartości rzeczywistej. Okno pobierania danych dobiera się au
 z typu dnia (dzień roboczy ≈ 200 dni wstecz, weekend ≈ 225 — bo okna liczone są w dniach
 *danego typu*). 
 
-Zapis prognoz do Mongo/PowerBI — w przygotowaniu.
+Publikacja: `python main.py publish today` — gęsta ramka (1 wiersz na interwał, 4 warianty D-1 + nowcast per wariant) leci do GridFS `xoog_operator`, pliki miesięczne. Interwały, które się zaczęły, zostają zamrożone (forward-only); `--dry-run` zapisuje ramkę do `data_cache/` bez zapisu do Mongo. Dataflow Power BI — w przygotowaniu.

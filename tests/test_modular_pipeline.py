@@ -13,10 +13,18 @@ PROJECT_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_DIR))
 
 import config  # noqa: E402
+import config_models  # noqa: E402
 import ml_config  # noqa: E402
 import main  # noqa: E402
-from utils import backtesting, data_processing, nowcast  # noqa: E402
-from config import BacktestConfiguration, DatesConfiguration  # noqa: E402
+from utils import (  # noqa: E402
+    analysis,
+    backtesting,
+    data_processing,
+    features,
+    nowcast,
+    production,
+)
+from config_models import BacktestConfiguration, DatesConfiguration  # noqa: E402
 
 
 PIT_CACHE = PROJECT_DIR / "data_cache" / "pit_features_2025-08-07_2026-08-07_20.parquet"
@@ -39,7 +47,10 @@ class ModularPipelineTests(unittest.TestCase):
 
     def test_public_interface_is_reachable_from_its_module(self):
         expected_locations = {
-            main: ["build_pit_feature_table_cached", "nowcast_backtest"],
+            main: ["backtest", "train", "predict", "nowcast_backtest", "publish"],
+            features: ["build_pit_table_cached", "build_nowcast_inputs", "assemble_nowcast_table"],
+            analysis: ["run_analysis", "run_nowcast_backtest", "nowcast_backtest_report"],
+            production: ["build_publish_frame", "nowcast_for_date", "resolve_target_date"],
             data_processing: ["feature_columns", "_to_tz_aware"],
             backtesting: [
                 "walk_forward_backtest",
@@ -52,8 +63,9 @@ class ModularPipelineTests(unittest.TestCase):
                 "walk_forward_nowcast_backtest",
                 "nowcast_metrics_by_lead",
             ],
-            config: ["TARGET_COL"],
-            ml_config: ["WORKDAY_REGULARIZED_PARAMS"],
+            config: ["mongo_update_config", "create_mongo_read_configs"],
+            config_models: ["TARGET_COL", "BPKD_FEATURE_COLS", "BPKD_RENAME"],
+            ml_config: ["WORKDAY_REGULARIZED_PARAMS", "NOWCAST_FEATURES_RIDGE", "PER_DAY_TYPE"],
         }
         for module, names in expected_locations.items():
             self.assertTrue(
@@ -72,9 +84,9 @@ class ModularPipelineTests(unittest.TestCase):
         features = data_processing.feature_columns("full", pit_table)
         self.assertEqual(len(features), 36)
         forbidden = {
-            config.TARGET_COL,
-            config.INTRADAY_FORECAST_COL,
-            *config.SK_PRICE_COLS_INTRADAY,
+            config_models.TARGET_COL,
+            config_models.INTRADAY_FORECAST_COL,
+            *config_models.SK_PRICE_COLS_INTRADAY,
         }
         self.assertTrue(forbidden.isdisjoint(features))
 
@@ -138,7 +150,7 @@ class ModularPipelineTests(unittest.TestCase):
 class AsofLabelTests(unittest.TestCase):
 
     TZ = config.TZ
-    TARGET = config.TARGET_COL
+    TARGET = config_models.TARGET_COL
 
     def _rows(self, specs):
         rows = []
@@ -268,7 +280,7 @@ class AsofLabelTests(unittest.TestCase):
                 rows.append({
                     "date_cet": d, "interval_index": i + 1, "hour": int(times[i].hour),
                     "datetime_timezone": times[i], "day_type": "workday", "is_holiday": False,
-                    self.TARGET: target, config.BASE_FORECAST_COL: target - 7.0,
+                    self.TARGET: target, config_models.BASE_FORECAST_COL: target - 7.0,
                     "bpkd__x": target * 0.5,
                     "month_sin": 0.1 * i, "month_cos": 0.2 * di,
                     "doy_sin": 0.05 * di, "doy_cos": 0.03 * i,
@@ -320,8 +332,8 @@ class AsofLabelTests(unittest.TestCase):
         df = pd.DataFrame({
             "date_cet": ["2026-03-01"] * 2, "interval_index": [1, 2],
             "prognoza_d": [1.0, 2.0],
-            config.INTRADAY_FORECAST_COL: [1.0, 2.0],
-            config.BASE_FORECAST_COL: [3.0, 4.0],
+            config_models.INTRADAY_FORECAST_COL: [1.0, 2.0],
+            config_models.BASE_FORECAST_COL: [3.0, 4.0],
             "month_sin": [0.1, 0.2], "month_cos": [0.3, 0.4],
             "doy_sin": [0.1, 0.2], "doy_cos": [0.3, 0.4],
             "interval_sin": [0.1, 0.2], "interval_cos": [0.3, 0.4],
@@ -330,8 +342,8 @@ class AsofLabelTests(unittest.TestCase):
         })
         feats = data_processing.feature_columns("full", df)
         self.assertNotIn("prognoza_d", feats)
-        self.assertNotIn(config.INTRADAY_FORECAST_COL, feats)
-        self.assertIn(config.BASE_FORECAST_COL, feats)
+        self.assertNotIn(config_models.INTRADAY_FORECAST_COL, feats)
+        self.assertIn(config_models.BASE_FORECAST_COL, feats)
 
 
 class InferenceTests(unittest.TestCase):
@@ -345,7 +357,7 @@ class InferenceTests(unittest.TestCase):
                 rows.append({
                     "date_cet": d, "interval_index": i + 1, "hour": int(times[i].hour),
                     "datetime_timezone": times[i], "day_type": "workday", "is_holiday": False,
-                    config.TARGET_COL: target, config.BASE_FORECAST_COL: target - 7.0,
+                    config_models.TARGET_COL: target, config_models.BASE_FORECAST_COL: target - 7.0,
                     "bpkd__x": target * 0.5,
                     "month_sin": 0.1 * i, "month_cos": 0.2 * di,
                     "doy_sin": 0.05 * di, "doy_cos": 0.03 * i,
@@ -359,7 +371,7 @@ class InferenceTests(unittest.TestCase):
         dates = list(pd.bdate_range("2026-03-02", periods=8).strftime("%Y-%m-%d"))
         pit = self._synth_pit(dates)
         target = dates[-1]
-        pit.loc[pit["date_cet"] == target, config.TARGET_COL] = np.nan  # unsettled forecast day
+        pit.loc[pit["date_cet"] == target, config_models.TARGET_COL] = np.nan  # unsettled forecast day
 
         models = inference.train_models(
             pit, per_day_type={"workday": {"n_history": 5, "model_params": None}}

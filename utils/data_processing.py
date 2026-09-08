@@ -1,22 +1,23 @@
 import numpy as np
 import pandas as pd
 
-from config import (
+from config import TZ
+from config_models import (
     BPKD_FEATURE_COLS,
-    CALENDAR_FEATURE_COLS,
     CMB_PRICE_COLS,
+    ENTSOE_PRICE_COLS,
+    FIX1_PRICE_COLS,
     PK5_FEATURE_COLS,
     PKD_FEATURE_COLS,
     PROGNOZA_D_PUB_LAG_MIN,
     SK_FINAL_SETTLEMENT_DAYS,
     SK_FORECAST_COLS,
     SK_PRICE_COLS_ACTUAL,
-    SK_PRICE_COLS_FORECAST,
+    SK_PRICE_COLS_INTRADAY,
     SOURCE_PREFIXES,
     TARGET_COL,
-    TZ,
 )
-from ml_config import CLIMATOLOGY_N
+from ml_config import CALENDAR_FEATURE_COLS, CLIMATOLOGY_N
 from utils.download_data import DownloadedData, select_existing
 
 
@@ -323,10 +324,10 @@ def create_pit_feature_table(
         how="left",
     )
 
-    # kazde zrodlo RDN walidowane osobno o wlasne kolumny (entsoe vs fix1)
+    # each RDN source is validated against its own columns (entsoe vs fix1)
     rdn_sources = [
-        (df_entsoe, ["dayahead_price[EUR/MWh]"], "entsoe"),
-        (df_fix1, ["cena_fixingu[PLN/MWh]", "wolumen_fixingu[MWh]"], "fix1"),
+        (df_entsoe, ENTSOE_PRICE_COLS, "entsoe"),
+        (df_fix1, FIX1_PRICE_COLS, "fix1"),
     ]
     for df_source, source_columns, label in rdn_sources:
         for column in select_existing(df_source, source_columns, label):
@@ -341,7 +342,7 @@ def create_pit_feature_table(
     sk_extra_columns = select_existing(
         df_sk,
         SK_FORECAST_COLS
-        + SK_PRICE_COLS_FORECAST
+        + SK_PRICE_COLS_INTRADAY
         + [TARGET_COL]
         + SK_PRICE_COLS_ACTUAL,
         "SK",
@@ -375,6 +376,15 @@ def day_type(date_series: pd.Series, holidays_set: set) -> pd.Series:
         np.where(weekday == 5, "saturday", "workday"),
     )
     return pd.Series(result, index=dates.index)
+
+
+def day_type_of(date: str | pd.Timestamp) -> str:
+    """Day type of a single delivery date.
+
+    :return: "workday", "saturday" or "sunday"
+    """
+    timestamp = pd.Timestamp(date)
+    return day_type(pd.Series([timestamp]), polish_holidays_set([timestamp.year])).iloc[0]
 
 
 def add_calendar_features(df: pd.DataFrame) -> pd.DataFrame:

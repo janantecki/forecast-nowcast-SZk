@@ -1,3 +1,16 @@
+import os
+
+from ml_config import MODELS_DIR
+
+
+def model_path(day_type_name: str) -> str:
+    """Path of the saved D-1 model of a given day type.
+
+    :return: models/last_model_<day_type>.pkl
+    """
+    return os.path.join(MODELS_DIR, f"last_model_{day_type_name}.pkl")
+
+
 def make_model(**params):
     from sklearn.ensemble import HistGradientBoostingRegressor
 
