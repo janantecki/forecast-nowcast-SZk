@@ -22,35 +22,21 @@ from utils import (  # noqa: E402
     nowcast,
     production,
 )
-from config_models import BacktestConfiguration, DatesConfiguration  # noqa: E402
 
 
 PIT_CACHE = PROJECT_DIR / "data_cache" / "pit_features_2025-08-07_2026-08-07_20.parquet"
 
 
 class ModularPipelineTests(unittest.TestCase):
-    def test_configuration_validation(self):
-        with self.assertRaises(ValueError):
-            DatesConfiguration(start="2026-01-02", end="2026-01-01")
-        with self.assertRaises(ValueError):
-            DatesConfiguration(
-                start="2026-01-01",
-                end="2026-01-02",
-                cutoff_hour=24,
-            )
-        with self.assertRaises(ValueError):
-            BacktestConfiguration(n_history_options=(0,))
-
     def test_public_interface_is_reachable_from_its_module(self):
         expected_locations = {
-            main: ["backtest", "nowcast_backtest", "publish"],
+            main: ["nowcast_backtest", "publish"],
             features: ["build_pit_table_cached", "build_nowcast_inputs", "assemble_nowcast_table"],
-            analysis: ["run_analysis", "run_nowcast_backtest", "nowcast_backtest_report"],
+            analysis: ["run_nowcast_backtest", "nowcast_backtest_report"],
             production: ["build_publish_frame", "nowcast_for_date", "resolve_target_date"],
             data_processing: ["feature_columns", "_to_tz_aware"],
             backtesting: [
                 "walk_forward_backtest",
-                "compare_to_baseline",
                 "build_honest_fold_records",
             ],
             nowcast: [
@@ -275,7 +261,7 @@ class AsofLabelTests(unittest.TestCase):
         folds = backtesting.walk_forward_backtest(
             pit, "workday", 5,
             as_of_date="2027-01-01", min_age_days=4,
-            prognoza_d_table=prog, asof_labels=True, diagnostics_sink=diagnostics,
+            prognoza_d_table=prog, diagnostics_sink=diagnostics,
         )
         self.assertFalse(folds.empty)
         # test 8: y_true is the final TARGET_COL for each evaluated (date, interval)
@@ -288,24 +274,6 @@ class AsofLabelTests(unittest.TestCase):
         # contiguous window -> recent predecessors relabelled via prognoza proxy
         self.assertTrue(any(d["n_train_proxy"] > 0 for d in diagnostics))
         self.assertTrue(all(d["n_train_final"] > 0 for d in diagnostics))
-
-    def test_10_all_old_training_preserves_predictions(self):
-        dates = [f"2026-03-{day:02d}" for day in range(2, 31, 7)]  # spaced 7 days
-        pit, prog = self._synth_pit(dates)
-        common = dict(as_of_date="2027-01-01", min_age_days=4, prognoza_d_table=prog)
-        folds_plain = backtesting.walk_forward_backtest(
-            pit, "workday", 2, asof_labels=False, **common
-        )
-        folds_asof = backtesting.walk_forward_backtest(
-            pit, "workday", 2, asof_labels=True, **common
-        )
-        merged = folds_plain.merge(
-            folds_asof, on=["date_cet", "interval_index"], suffixes=("_plain", "_asof")
-        )
-        self.assertFalse(merged.empty)
-        np.testing.assert_allclose(
-            merged["y_pred_plain"].to_numpy(), merged["y_pred_asof"].to_numpy(), rtol=1e-9
-        )
 
     def test_9_prognoza_d_not_a_feature(self):
         df = pd.DataFrame({

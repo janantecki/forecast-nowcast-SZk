@@ -117,7 +117,6 @@ def nowcast_for_date(
         pit_table,
         as_of_date=target_date,
         prognoza_d_table=inputs.prognoza_d,
-        asof_labels=True,
         per_day_type=d1_config,
     )
     nowcast_table = assemble_nowcast_table(
@@ -204,7 +203,6 @@ def _cached_variant_folds(
             model_params=model_params,
             as_of_date=as_of_date,
             prognoza_d_table=prognoza_d,
-            asof_labels=True,
             cutoff_hour=cutoff_hour,
             only_dates=missing,
         )

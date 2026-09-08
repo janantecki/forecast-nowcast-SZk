@@ -9,21 +9,7 @@ from PyXoog.logger import setup_logging
 from PyXoog.mongo_db import connect_client_file, update_file_experimental
 
 from config import CACHE_DIR, mongo_update_config
-from config_models import DatesConfiguration
 from utils import analysis, production
-
-
-def backtest(
-    start: str,
-    end: str,
-    cutoff_hour: int = 20,
-    force_refresh: bool = False,
-) -> None:
-    dates_configuration = DatesConfiguration(
-        start=start, end=end, cutoff_hour=cutoff_hour, force_refresh=force_refresh
-    )
-    _, _, comparison = analysis.run_analysis(dates_configuration)
-    logging.info("backtest %s .. %s\n%s", start, end, comparison.to_string(index=False))
 
 
 def nowcast_backtest(
@@ -75,19 +61,13 @@ def publish(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="SZk D-1 forecast and intraday nowcast: backtest / nowcast / publish",
+        description="SZk D-1 forecast and intraday nowcast: nowcast-backtest / publish",
         epilog="EXAMPLE: python main.py publish today",
     )
     sub = parser.add_subparsers(dest="command", required=True, help="run mode")
 
-    p_bt = sub.add_parser("backtest", help="walk-forward D-1 backtest over [start, end]")
-    p_bt.add_argument("start", help="first delivery date (YYYY-MM-DD)")
-    p_bt.add_argument("end", help="last delivery date (YYYY-MM-DD)")
-    p_bt.add_argument("--cutoff-hour", type=int, default=20)
-    p_bt.add_argument("--force-refresh", action="store_true")
-
     p_nc = sub.add_parser(
-        "nowcast", help="walk-forward intraday nowcast backtest over [start, end]"
+        "nowcast-backtest", help="walk-forward intraday nowcast backtest over [start, end]"
     )
     p_nc.add_argument("start", help="first delivery date (YYYY-MM-DD)")
     p_nc.add_argument("end", help="last delivery date (YYYY-MM-DD)")
@@ -124,14 +104,7 @@ if __name__ == "__main__":
     warnings.filterwarnings("ignore", category=UserWarning, module="sklearn.utils.parallel")
     args = parse_args()
 
-    if args.command == "backtest":
-        backtest(
-            args.start,
-            args.end,
-            cutoff_hour=args.cutoff_hour,
-            force_refresh=args.force_refresh,
-        )
-    elif args.command == "nowcast":
+    if args.command == "nowcast-backtest":
         nowcast_backtest(
             args.start,
             args.end,

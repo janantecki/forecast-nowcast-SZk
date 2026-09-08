@@ -1,19 +1,8 @@
-from config_models import (
-    BASE_FORECAST_COL,
-    BPKD_RENAME,
-    DAY_TYPES,
-    PK5_RENAME,
-    REDOZE_COLS,
-    BacktestConfiguration,
-)
+from config_models import BASE_FORECAST_COL, BPKD_RENAME, PK5_RENAME, REDOZE_COLS
 
 MODEL_VERSION = "d1_absolute_v1"
 
-N_HISTORY_OPTIONS = [15, 30]
-
 DEFAULT_N_HISTORY = {"saturday": 15, "sunday": 15}
-
-CLIMATOLOGY_N = 30
 
 WORKDAY_REGULARIZED_PARAMS = {
     "max_leaf_nodes": 8,
@@ -64,9 +53,4 @@ NOWCAST_FEATURES_RIDGE = (
     ["gap_own_mean", "gap_own_last"]
     + BPKD_DELTA_FEATURES + PK5_DELTA_FEATURES + REDOZE_COLS
     + ["ida2_minus_rdn"]
-)
-
-DEFAULT_BACKTEST_CONFIGURATION = BacktestConfiguration(
-    day_types=tuple(DAY_TYPES),
-    n_history_options=tuple(N_HISTORY_OPTIONS),
 )

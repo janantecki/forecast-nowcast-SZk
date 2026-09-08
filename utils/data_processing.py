@@ -17,7 +17,7 @@ from config_models import (
     SOURCE_PREFIXES,
     TARGET_COL,
 )
-from ml_config import CALENDAR_FEATURE_COLS, CLIMATOLOGY_N
+from ml_config import CALENDAR_FEATURE_COLS
 from utils.download_data import DownloadedData, select_existing
 
 
@@ -438,27 +438,6 @@ def dates_of_type(
     return sorted(valid_dates)
 
 
-def climatology_table(
-    pit_table: pd.DataFrame,
-    day_type_name: str,
-    n: int = CLIMATOLOGY_N,
-    as_of_date: str | pd.Timestamp | None = None,
-    min_age_days: int | None = None,
-) -> pd.DataFrame:
-    valid_dates = dates_of_type(
-        pit_table, day_type_name, as_of_date=as_of_date, min_age_days=min_age_days
-    )
-    df_type = (
-        pit_table[pit_table["date_cet"].isin(valid_dates)]
-        .sort_values(["interval_index", "date_cet"])
-        .copy()
-    )
-    df_type["climatology"] = df_type.groupby("interval_index")[
-        TARGET_COL
-    ].transform(lambda series: series.shift(1).rolling(n, min_periods=n).mean())
-    return df_type[["date_cet", "interval_index", "climatology"]]
-
-
 def _value_asof_core(
     rows: pd.DataFrame,
     decision_ts: pd.Timestamp,
@@ -522,82 +501,6 @@ def build_training_target_asof(
     if return_source:
         return y, source
     return y
-
-
-def climatology_asof(
-    pit_table: pd.DataFrame,
-    day_type_name: str,
-    prognoza_d_table: pd.DataFrame,
-    target_dates: list[str] | None = None,
-    n: int = CLIMATOLOGY_N,
-    min_age_days: int | None = None,
-) -> pd.DataFrame:
-    age_threshold = (
-        min_age_days if min_age_days is not None else SK_FINAL_SETTLEMENT_DAYS
-    )
-
-    df_type = pit_table.loc[
-        pit_table["day_type"] == day_type_name,
-        ["date_cet", "interval_index", TARGET_COL],
-    ].merge(
-        prognoza_d_table[["date_cet", "interval_index", "prognoza_d"]],
-        on=["date_cet", "interval_index"],
-        how="left",
-    )
-    usable = df_type[TARGET_COL].notna() | df_type["prognoza_d"].notna()
-    complete = usable.groupby(df_type["date_cet"]).transform("all")
-    candidate_dates = sorted(df_type.loc[complete, "date_cet"].unique())
-    if not candidate_dates:
-        return pd.DataFrame(columns=["date_cet", "interval_index", "climatology"])
-
-    pivot_target = (
-        df_type[df_type["date_cet"].isin(candidate_dates)]
-        .pivot(index="date_cet", columns="interval_index", values=TARGET_COL)
-        .reindex(candidate_dates)
-    )
-    pivot_prog = (
-        df_type[df_type["date_cet"].isin(candidate_dates)]
-        .pivot(index="date_cet", columns="interval_index", values="prognoza_d")
-        .reindex(candidate_dates)
-    )
-    target_arr = pivot_target.to_numpy(dtype=float)
-    prog_arr = pivot_prog.to_numpy(dtype=float)
-    dates_index = pd.DatetimeIndex(pd.to_datetime(candidate_dates))
-
-    if target_dates is None:
-        target_dates = candidate_dates
-    target_dates = sorted(set(target_dates))
-
-    n_intervals = target_arr.shape[1]
-    rows = []
-    for target_date in target_dates:
-        p = int(dates_index.searchsorted(pd.Timestamp(target_date), side="left"))
-        start = max(0, p - n)
-        if p - start < n:
-            continue  # za malo historii jeszcze -- ten sam prog co rolling(n, min_periods=n)
-        boundary = int(
-            dates_index.searchsorted(
-                pd.Timestamp(target_date) - pd.Timedelta(days=age_threshold),
-                side="right",
-            )
-        )
-        boundary = min(max(boundary, start), p)
-
-        final_part = target_arr[start:boundary, :]
-        final_fallback = np.where(
-            np.isnan(final_part), prog_arr[start:boundary, :], final_part
-        )
-        early_part = prog_arr[boundary:p, :]
-        combined = np.vstack([final_fallback, early_part])
-        mean_row = (
-            np.nanmean(combined, axis=0)
-            if combined.shape[0]
-            else np.full(n_intervals, np.nan)
-        )
-        for interval_index, value in zip(pivot_target.columns, mean_row):
-            rows.append((target_date, interval_index, value))
-
-    return pd.DataFrame(rows, columns=["date_cet", "interval_index", "climatology"])
 
 
 def feature_columns(pit_table: pd.DataFrame) -> list[str]:

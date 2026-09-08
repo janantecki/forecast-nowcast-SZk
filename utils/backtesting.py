@@ -6,8 +6,6 @@ from ml_config import DEFAULT_N_HISTORY, WORKDAY_REGULARIZED_PARAMS
 from utils.data_processing import (
     build_cutoff_map,
     build_training_target_asof,
-    climatology_asof,
-    climatology_table,
     dates_of_type,
     feature_columns,
 )
@@ -35,63 +33,40 @@ def build_training_rows(
     return features, target, rows
 
 
-def compute_metrics(y_true, y_pred) -> dict[str, float]:
-    error = np.asarray(y_pred, dtype=float) - np.asarray(y_true, dtype=float)
-    return {"mae": np.mean(np.abs(error)), "rmse": np.sqrt(np.mean(error**2))}
-
-
 def walk_forward_backtest(
     pit_table: pd.DataFrame,
     day_type_name: str,
     n_history: int,
+    prognoza_d_table: pd.DataFrame,
     model_params: dict | None = None,
     as_of_date: str | pd.Timestamp | None = None,
     min_age_days: int | None = None,
-    prognoza_d_table: pd.DataFrame | None = None,
-    asof_labels: bool = False,
     cutoff_hour: int = 20,
     diagnostics_sink: list | None = None,
     only_dates: list[str] | None = None,
 ) -> pd.DataFrame:
-    model_params = model_params or {}
-    if asof_labels and prognoza_d_table is None:
-        raise ValueError("asof_labels=True wymaga prognoza_d_table")
+    """Out-of-sample D-1 predictions, one fold per settled delivery date.
 
-    # ewaluacja: tylko doby rozliczone; trening (asof_labels): takze najswiezsze,
-    # relabelowane per fold
+    Training labels are rebuilt as of each fold's cutoff: settled days keep the final
+    value, fresher days fall back to the published prognoza_d.
+
+    :param prognoza_d_table: PSE intraday forecast (date_cet, interval_index, prognoza_d)
+    :param only_dates: restrict evaluation to these dates, training pool stays full
+    :param diagnostics_sink: list collecting per-fold label-source counts
+    :return: date_cet, interval_index, y_true, y_pred, baseline_d1, day_type, n_history
+    """
+    model_params = model_params or {}
+
+    # evaluation: settled days only; training pool: also the freshest days, relabelled per fold
     evaluation_dates = dates_of_type(
         pit_table, day_type_name, as_of_date=as_of_date, min_age_days=min_age_days
     )
-    training_candidate_dates = (
-        dates_of_type(pit_table, day_type_name) if asof_labels else evaluation_dates
-    )
+    training_candidate_dates = dates_of_type(pit_table, day_type_name)
     if only_dates is not None:
         requested = {str(date) for date in only_dates}
         evaluation_dates = [date for date in evaluation_dates if date in requested]
-    cutoff_map = build_cutoff_map(pd.Series(evaluation_dates), cutoff_hour=cutoff_hour) \
-        if asof_labels else None
+    cutoff_map = build_cutoff_map(pd.Series(evaluation_dates), cutoff_hour=cutoff_hour)
 
-    if prognoza_d_table is not None:
-        climatology_df = climatology_asof(
-            pit_table,
-            day_type_name,
-            prognoza_d_table,
-            n=n_history,
-            min_age_days=min_age_days,
-        )
-    else:
-        climatology_df = climatology_table(
-            pit_table,
-            day_type_name,
-            n=n_history,
-            as_of_date=as_of_date,
-            min_age_days=min_age_days,
-        )
-    pit_table = pit_table.merge(
-        climatology_df,
-        on=["date_cet", "interval_index"],
-        how="left",
-    )
     records = []
 
     for target_date in evaluation_dates:
@@ -111,18 +86,15 @@ def walk_forward_backtest(
         x_train, y_train, train_rows = build_training_rows(train_dates, pit_table)
         x_test, _, test_rows = build_training_rows([target_date], pit_table)
 
-        label_source = None
-        if asof_labels:
-            # etykiety y_train odtworzone na moment cutoffu TEGO folda (swieze doby: proxy z prognoza_d)
-            y_asof, label_source = build_training_target_asof(
-                train_rows,
-                prognoza_d_table,
-                decision_ts=cutoff_map.loc[target_date],
-                historical=True,
-                min_age_days=min_age_days,
-                return_source=True,
-            )
-            y_train = y_asof
+        # y_train rebuilt as of THIS fold's cutoff (fresh days: proxy from prognoza_d)
+        y_train, label_source = build_training_target_asof(
+            train_rows,
+            prognoza_d_table,
+            decision_ts=cutoff_map.loc[target_date],
+            historical=True,
+            min_age_days=min_age_days,
+            return_source=True,
+        )
 
         if (
             len(x_test) == 0
@@ -132,7 +104,7 @@ def walk_forward_backtest(
             continue
 
         train_mask = y_train.notna()
-        if diagnostics_sink is not None and asof_labels:
+        if diagnostics_sink is not None:
             src_kept = label_source[train_mask]
             diagnostics_sink.append({
                 "date_cet": target_date,
@@ -168,7 +140,6 @@ def walk_forward_backtest(
         fold["y_true"] = test_rows[TARGET_COL].to_numpy(dtype=float)
         fold["y_pred"] = y_pred
         fold["baseline_d1"] = test_rows[BASE_FORECAST_COL].to_numpy(dtype=float)
-        fold["climatology"] = test_rows["climatology"].to_numpy(dtype=float)
         fold["day_type"] = day_type_name
         fold["n_history"] = n_history
         records.append(fold)
@@ -182,13 +153,18 @@ def walk_forward_backtest(
 
 def build_honest_fold_records(
     pit_table: pd.DataFrame,
+    prognoza_d_table: pd.DataFrame,
     as_of_date: str | pd.Timestamp | None = None,
     min_age_days: int | None = None,
-    prognoza_d_table: pd.DataFrame | None = None,
-    asof_labels: bool = False,
     diagnostics_sink: list | None = None,
     per_day_type: dict | None = None,
 ) -> pd.DataFrame:
+    """Walk-forward folds of the validated D-1 setup, the training base of the nowcast.
+
+    :param per_day_type: n_history and model_params per day type, defaults to the
+        validated production setup
+    :return: concatenated folds of every day type
+    """
     per_day_type = per_day_type or {
         "workday": {"n_history": 90, "model_params": WORKDAY_REGULARIZED_PARAMS},
         "saturday": {"n_history": DEFAULT_N_HISTORY["saturday"], "model_params": None},
@@ -204,67 +180,8 @@ def build_honest_fold_records(
             as_of_date=as_of_date,
             min_age_days=min_age_days,
             prognoza_d_table=prognoza_d_table,
-            asof_labels=asof_labels,
             diagnostics_sink=diagnostics_sink,
         )
         if not folds.empty:
             all_folds.append(folds)
     return pd.concat(all_folds, ignore_index=True) if all_folds else pd.DataFrame()
-
-
-def compare_to_baseline(fold_records: pd.DataFrame) -> pd.DataFrame:
-    from scipy import stats
-
-    rows = []
-    group_columns = ["day_type", "n_history"]
-    for keys, group in fold_records.groupby(group_columns):
-        model_metrics = compute_metrics(group["y_true"], group["y_pred"])
-        baseline_metrics = compute_metrics(
-            group["y_true"],
-            group["baseline_d1"],
-        )
-
-        climatology_mask = group["climatology"].notna()
-        if climatology_mask.any():
-            climatology_metrics = compute_metrics(
-                group.loc[climatology_mask, "y_true"],
-                group.loc[climatology_mask, "climatology"],
-            )
-            model_metrics_climatology = compute_metrics(
-                group.loc[climatology_mask, "y_true"],
-                group.loc[climatology_mask, "y_pred"],
-            )
-            climatology_mae = climatology_metrics["mae"]
-            skill_score = (
-                1
-                - model_metrics_climatology["mae"] / climatology_mae
-            )
-        else:
-            climatology_mae = np.nan
-            skill_score = np.nan
-
-        by_day = group.groupby("date_cet").apply(
-            lambda day: np.mean(np.abs(day["y_pred"] - day["y_true"]))
-            - np.mean(np.abs(day["baseline_d1"] - day["y_true"]))
-        )
-        if len(by_day) > 1 and by_day.std() > 0:
-            t_statistic, p_value = stats.ttest_1samp(by_day, 0)
-        else:
-            t_statistic, p_value = np.nan, np.nan
-
-        row = dict(zip(group_columns, keys))
-        row.update(
-            {
-                "model_mae": model_metrics["mae"],
-                "baseline_mae": baseline_metrics["mae"],
-                "model_rmse": model_metrics["rmse"],
-                "baseline_rmse": baseline_metrics["rmse"],
-                "climatology_mae": climatology_mae,
-                "skill_score": skill_score,
-                "n_folds": len(by_day),
-                "paired_t": t_statistic,
-                "paired_p": p_value,
-            }
-        )
-        rows.append(row)
-    return pd.DataFrame(rows)

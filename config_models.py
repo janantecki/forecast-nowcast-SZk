@@ -87,38 +87,6 @@ SOURCE_PREFIXES = {
 }
 
 
-@dataclass(frozen=True)
-class DatesConfiguration:
-    start: str
-    end: str
-    cutoff_hour: int = 20
-    force_refresh: bool = False
-
-    def __post_init__(self) -> None:
-        try:
-            start = pd.Timestamp(self.start)
-            end = pd.Timestamp(self.end)
-        except (TypeError, ValueError) as exc:
-            raise ValueError("start and end must be valid dates") from exc
-
-        if start > end:
-            raise ValueError("start must not be later than end")
-        if not 0 <= self.cutoff_hour <= 23:
-            raise ValueError("cutoff_hour must be between 0 and 23")
-
-
-@dataclass(frozen=True)
-class BacktestConfiguration:
-    day_types: tuple[DayType, ...] = DAY_TYPES
-    n_history_options: tuple[int, ...] = (15, 30)
-
-    def __post_init__(self) -> None:
-        if not self.day_types or not set(self.day_types) <= set(DAY_TYPES):
-            raise ValueError(f"day_types must be a non-empty subset of {DAY_TYPES}")
-        if not self.n_history_options or any(n <= 0 for n in self.n_history_options):
-            raise ValueError("n_history_options must contain positive integers")
-
-
 @dataclass(frozen=True, eq=False)
 class NowcastInputs:
     """Intraday sources feeding the nowcast correction, fetched once per run."""

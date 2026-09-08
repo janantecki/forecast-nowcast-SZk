@@ -8,9 +8,7 @@ Prognoza stanu zakontraktowania KSE (raport SK publikowany przez PSE) w rozdziel
 | **Forecast D-1** | prognoza całej jutrzejszej doby | zamrażana o **20:00 dnia poprzedniego** (cutoff) | HistGradientBoostingRegressor |
 | **Nowcast (D)** | śróddzienna korekta prognozy D-1 | co 15 minut w trakcie doby dostawy | regresja liniowa (Ridge) |
 
-Punkty odniesienia: oficjalna prognoza PSE z doby D-1 oraz klimatologia — średnia z
-ostatnich 30 dób tego samego typu dnia, liczona osobno dla każdego interwału (na jej
-tle raportujemy `skill_score`).
+Punkt odniesienia: oficjalna prognoza PSE z doby D-1.
 
 ## Jak działa forecast (D-1)
 
@@ -33,8 +31,9 @@ braki w dziurawych źródłach, nie wymaga skalowania cech i dobrze radzi sobie 
 oknach 15–90 dni. Model przewiduje pełną wartość SZk (nie odchyłkę) — takie podejście
 wygrywało w uczciwym backteście z przewidywaniem odchyłek we wszystkich typach dni.
 
-**Walidacja:** walk-forward — każda doba prognozowana modelem trenowanym wyłącznie na
-wcześniejszych dobach; MAE/RMSE vs prognoza PSE + `skill_score` vs klimatologia.
+**Walidacja:** walk-forward na uczciwych foldach (etykiety as-of) — każda doba prognozowana
+modelem trenowanym wyłącznie na wcześniejszych dobach; MAE vs prognoza PSE, raportowane
+per bucket leadu przez `python main.py nowcast-backtest <start> <end>`.
 
 ## Jak działa nowcast (D)
 
@@ -66,8 +65,8 @@ Katalog główny:
 | plik | zawartość |
 |---|---|
 | `config.py` | fakty o danych i zwalidowany setup (jeden zestaw cech, jedna korekta — nic do wyboru z CLI): nazwy kolumn (w tym enumy SK), strefa czasowa, cache, cykl życia danych (ostateczna wartość SK ~D+4, lag publikacji `prognoza_d` ~30 min) + typowane obiekty konfiguracji CLI |
-| `ml_config.py` | pokrętła modelowe: okna `n_history`, okno klimatologii (30), regularyzacja workday |
-| `main.py` | CLI `backtest` / `nowcast` / `publish` + zapis ramki do Mongo; cała logika siedzi w `utils/` |
+| `ml_config.py` | pokrętła modelowe: okna `n_history`, regularyzacja workday, cechy i parametry korekty Ridge |
+| `main.py` | CLI `nowcast-backtest` / `publish` + zapis ramki do Mongo; cała logika siedzi w `utils/` |
 | `config_models.py` | typowane obiekty: enumy nazw kolumn źródeł, konfiguracje CLI, `NowcastInputs` (zestaw źródeł śróddziennych) |
 
 Pakiet `utils/`:
@@ -75,13 +74,13 @@ Pakiet `utils/`:
 | plik | zawartość |
 |---|---|
 | `download_data.py` | pobieranie źródeł z MongoDB (PyXoog): SK, BPKD, PKD, PK5, CMB, RDN (ENTSO-E), fixing TGE, IDA, redoze; retry na wyścig uploadu GridFS (plik bieżącej doby bywa w trakcie zapisu) |
-| `data_processing.py` | budowa tabeli cech: filtr „co było wiadome o 20:00", obsługa zmiany czasu, łączenie źródeł, cechy kalendarzowe, klimatologia, etykiety liczone na moment decyzji, wybór zestawu cech (`feature_columns`) |
+| `data_processing.py` | budowa tabeli cech: filtr „co było wiadome o 20:00", obsługa zmiany czasu, łączenie źródeł, cechy kalendarzowe, etykiety liczone na moment decyzji, wybór zestawu cech (`feature_columns`) |
 | `model.py` | `make_model` (HGBR D-1) + `D1Model` (fit/predict, pamięta kolumny cech); modele trenują się w pamięci przy każdym `publish`, nic nie jest zapisywane na dysk |
-| `backtesting.py` | walk-forward backtest D-1, budowa wierszy treningowych, metryki, `compare_to_baseline` (PSE + klimatologia), `build_honest_fold_records` (zwalidowana konfiguracja per typ dnia — wsad treningowy nowcastu) |
+| `backtesting.py` | walk-forward D-1 na etykietach as-of (`walk_forward_backtest`), budowa wierszy treningowych, `build_honest_fold_records` (zwalidowana konfiguracja per typ dnia — wsad treningowy nowcastu) |
 | `inference.py` | produkcyjne D-1: `train_models` (model per typ dnia, okno `n_history` ostatnich dni tego typu), `forecast_day` (96 kwadransów z metadanymi decyzji) |
 | `nowcast.py` | tabela nowcastu (interwał × uruchomienie), korekta Ridge per bucket leadu, walk-forward korekty (każdy fold niesie też nieskorygowane `y_pred_d1`, więc baseline nie wymaga osobnego przebiegu), `nowcast_live` (jeden dzień, także nierozliczony — „dzisiaj") i `nowcast_board` (redukcja do 1 wiersza na interwał) |
 | `features.py` | wejścia: tabela point-in-time (z cache parquet), `prognoza_d`, migawki as-of BPKD/PK5, `build_nowcast_inputs` (jedno pobranie na przebieg), okno historii dobierane z typu dnia |
-| `analysis.py` | przebiegi badawcze: `run_analysis` (backtest D-1 + porównanie z PSE), `run_nowcast_backtest` + raport MAE per lead i istotność dzień-do-dnia |
+| `analysis.py` | przebieg badawczy: `run_nowcast_backtest` + raport MAE per lead (nowcast vs nasza D-1 vs PSE) i istotność dzień-do-dnia |
 | `production.py` | przebiegi produkcyjne: `nowcast_for_date` (live D-1 + korekta jednego dnia) i `build_publish_frame` (4 warianty D-1, korekta osobno per wariant, forward-only) |
 | `post_process.py` | kształtowanie ramki do bazy: 1 wiersz na interwał, kolumny `forecast_d1_<n>`/`nowcast_<n>`, kolumny wymagane przez PyXoog i Power BI, dtypy |
 
