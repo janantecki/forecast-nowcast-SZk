@@ -1,20 +1,35 @@
 import argparse
 import json
+import logging
 import math
 import os
+
 import pandas as pd
 
+from PyXoog.mongo_db import connect_client_file, update_file_experimental
+
 from config import (
+    BPKD_ASOF_CACHE_FILENAME,
     CACHE_DIR,
+    PK5_ASOF_CACHE_FILENAME,
+    PUBLISH_D1_N_HISTORY_VARIANTS,
+    TZ,
+    mongo_update_config,
+)
+from config_models import (
     DAY_TYPES,
     INTRADAY_FORECAST_COL,
-    TZ,
     BacktestConfiguration,
     DatesConfiguration,
 )
-from ml_config import DEFAULT_BACKTEST_CONFIGURATION, PUBLISH_D1_N_HISTORY_VARIANTS
+from ml_config import (
+    DEFAULT_BACKTEST_CONFIGURATION,
+    MODEL_VERSION,
+    NOWCAST_TRAIN_N_HISTORY,
+    PER_DAY_TYPE,
+)
 from utils import nowcast
-from utils import publish as publish_utils
+from utils import post_process
 from utils.backtesting import (
     build_honest_fold_records,
     compare_to_baseline,
@@ -35,8 +50,6 @@ from utils.download_data import (
     fetch_sk,
 )
 from utils.inference import (
-    MODEL_VERSION,
-    PER_DAY_TYPE,
     append_forecasts,
     forecast_day,
     train_models,
@@ -234,7 +247,7 @@ def nowcast_backtest(
 
     bpkd_asof = _load_or_build_asof(
         pit,
-        nowcast.BPKD_ASOF_CACHE_FILENAME,
+        BPKD_ASOF_CACHE_FILENAME,
         lambda raw, grid: nowcast.build_bpkd_asof_table(raw, grid, cutoff_hour=cutoff_hour),
         fetch_bpkd,
         nowcast.load_bpkd_intraday_cache,
@@ -242,7 +255,7 @@ def nowcast_backtest(
     )
     pk5_asof = _load_or_build_asof(
         pit,
-        nowcast.PK5_ASOF_CACHE_FILENAME,
+        PK5_ASOF_CACHE_FILENAME,
         lambda raw, grid: nowcast.build_pk5_asof_table(raw, grid, cutoff_hour=cutoff_hour),
         fetch_pk5,
         nowcast.load_pk5_intraday_cache,
@@ -264,7 +277,7 @@ def nowcast_backtest(
     variants = ["static"] if variant == "static" else ["static", variant]
     all_folds = []
     for day_type_name in DAY_TYPES:
-        n_history = nowcast.NOWCAST_TRAIN_N_HISTORY[day_type_name]
+        n_history = NOWCAST_TRAIN_N_HISTORY[day_type_name]
         for v in variants:
             f = nowcast.walk_forward_nowcast_backtest(
                 nowcast_table,
@@ -334,7 +347,7 @@ def nowcast_today(
         dt: {"n_history": d1_n[dt], "model_params": PER_DAY_TYPE[dt]["model_params"]}
         for dt in PER_DAY_TYPE
     }
-    nowcast_n = _override_n_history(nowcast_n_history, nowcast.NOWCAST_TRAIN_N_HISTORY)
+    nowcast_n = _override_n_history(nowcast_n_history, NOWCAST_TRAIN_N_HISTORY)
 
     # okno pobierania: None -> auto z typu dnia target i (d1_n + nowcast_n) tego typu
     dt_target = day_type(
@@ -377,12 +390,12 @@ def nowcast_today(
     ).drop_duplicates(["date_cet", "interval_index"], keep="last")
 
     bpkd_asof = _load_or_build_asof(
-        pit, nowcast.BPKD_ASOF_CACHE_FILENAME,
+        pit, BPKD_ASOF_CACHE_FILENAME,
         lambda raw, grid: nowcast.build_bpkd_asof_table(raw, grid, cutoff_hour=cutoff_hour),
         fetch_bpkd, nowcast.load_bpkd_intraday_cache, force=force_refresh_caches,
     )
     pk5_asof = _load_or_build_asof(
-        pit, nowcast.PK5_ASOF_CACHE_FILENAME,
+        pit, PK5_ASOF_CACHE_FILENAME,
         lambda raw, grid: nowcast.build_pk5_asof_table(raw, grid, cutoff_hour=cutoff_hour),
         fetch_pk5, nowcast.load_pk5_intraday_cache, force=force_refresh_caches,
     )
@@ -432,7 +445,7 @@ def _d1_variant_forecast_rows(
         variant_forecasts[n_history] = forecast_day(
             pit, target_date, models, cutoff_hour=cutoff_hour, exec_ts=exec_ts
         )
-    wide = publish_utils.build_d1_publish_rows(variant_forecasts, variants)
+    wide = post_process.build_d1_publish_rows(variant_forecasts)
     return wide, variant_forecasts
 
 
@@ -502,19 +515,19 @@ def _variant_nowcast_boards(
     date_min = pit["date_cet"].min()
     prognoza_d = _prognoza_d_table(date_min, target_date)
     bpkd_asof = _load_or_build_asof(
-        pit, nowcast.BPKD_ASOF_CACHE_FILENAME,
+        pit, BPKD_ASOF_CACHE_FILENAME,
         lambda raw, grid: nowcast.build_bpkd_asof_table(raw, grid, cutoff_hour=cutoff_hour),
         fetch_bpkd, nowcast.load_bpkd_intraday_cache, force=force_refresh,
     )
     pk5_asof = _load_or_build_asof(
-        pit, nowcast.PK5_ASOF_CACHE_FILENAME,
+        pit, PK5_ASOF_CACHE_FILENAME,
         lambda raw, grid: nowcast.build_pk5_asof_table(raw, grid, cutoff_hour=cutoff_hour),
         fetch_pk5, nowcast.load_pk5_intraday_cache, force=force_refresh,
     )
     ida_table = nowcast.prepare_ida_table(fetch_ida_auctions(date_min, target_date))
     redoze_table = fetch_redoze(date_min, target_date)
 
-    n_train = nowcast.NOWCAST_TRAIN_N_HISTORY[dt_target]
+    n_train = NOWCAST_TRAIN_N_HISTORY[dt_target]
     now_ts = exec_ts  # widok "na teraz" (publish liczy nowcast tylko dla doby biezacej)
 
     boards: dict[int, pd.DataFrame] = {}
@@ -571,19 +584,19 @@ def publish_forecasts(
     exec_ts = pd.Timestamp.now(tz=TZ)
     today = exec_ts.strftime("%Y-%m-%d")
     if target_date < today:
-        print(f"publish {target_date}: doba przeszla -- publikujemy tylko w przod, nic do wyslania")
+        logging.info("publish %s: date in the past, forward-only publishing, nothing to send", target_date)
         return pd.DataFrame()
 
     dt_target = day_type(
         pd.Series([pd.Timestamp(target_date)]),
         polish_holidays_set([pd.Timestamp(target_date).year]),
     ).iloc[0]
-    # jedno okno PIT dla calego publishu: najwieksze okno D-1 + okno treningowe korekty
+    # one PIT window for the whole publish: widest D-1 window + correction training window
     if history_days is None:
         history_days = _auto_history_days(
             dt_target,
             {dt_target: max(variants)},
-            {dt_target: nowcast.NOWCAST_TRAIN_N_HISTORY[dt_target]},
+            {dt_target: NOWCAST_TRAIN_N_HISTORY[dt_target]},
         )
     start = (pd.Timestamp(target_date) - pd.Timedelta(days=history_days)).strftime("%Y-%m-%d")
     pit = build_pit_feature_table_cached(
@@ -604,30 +617,36 @@ def publish_forecasts(
             exec_ts=exec_ts, force_refresh=force_refresh_caches,
         )
 
-    df = publish_utils.attach_nowcast(d1_rows, boards, variants)
-    df = publish_utils.finalize_for_db(df, exec_ts, variants)
+    df = post_process.attach_nowcast(d1_rows, boards)
+    df = post_process.add_required_columns_for_db(df, exec_ts)
 
     n_all = len(df)
-    df = publish_utils.drop_started_intervals(df, exec_ts)
+    # forward-only: already started intervals stay frozen in the database
+    df = df[df["datetime_timezone"] > exec_ts]
     if len(df) < n_all:
-        print(f"prognoza tylko w przod: pomijam {n_all - len(df)} rozpoczetych interwalow")
+        logging.info("forward-only publishing: skipping %d started intervals", n_all - len(df))
     if df.empty:
-        print("nic do wyslania -- wszystkie interwaly doby juz rozpoczete")
+        logging.info("nothing to send, all intervals of the day already started")
         return df
 
-    print(f"publish {target_date}: {publish_utils.summarize(df)}")
+    logging.info("publish %s: %s", target_date, post_process.summarize(df))
 
     if dry_run:
         out_path = os.path.join(CACHE_DIR, f"publish_dryrun_{target_date}.parquet")
         df.to_parquet(out_path)
-        print(f"dry-run: bez zapisu do Mongo, ramka -> {out_path}")
+        logging.info("dry run, no Mongo write, frame saved to %s", out_path)
         return df
 
-    publish_utils.publish_to_mongo(df, variants)
-    write_ip = publish_utils.publish_write_ip()
-    print(
-        f"wyslano {len(df)} wierszy -> {publish_utils.PUBLISH_DATABASE_NAME}/"
-        f"{publish_utils.PUBLISH_FILE_NAME} @ {write_ip}"
+    fs, collection = connect_client_file(mongo_config_files=mongo_update_config)
+    update_file_experimental(
+        mongo_config_files=mongo_update_config,
+        df=df,
+        fs=fs,
+        collection=collection,
+    )
+    logging.info(
+        "sent %d rows to %s/%s",
+        len(df), mongo_update_config.database_name, mongo_update_config.file_name,
     )
     return df
 
