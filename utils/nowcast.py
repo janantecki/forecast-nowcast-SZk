@@ -2,13 +2,7 @@ import numpy as np
 import pandas as pd
 import os
 
-from config import (
-    BPKD_ASOF_CACHE_FILENAME,
-    CACHE_DIR,
-    NOWCAST_VARIANT,
-    PK5_ASOF_CACHE_FILENAME,
-    TZ,
-)
+from config import BPKD_ASOF_CACHE_FILENAME, CACHE_DIR, PK5_ASOF_CACHE_FILENAME, TZ
 from config_models import (
     BASE_FORECAST_COL,
     BPKD_FEATURE_COLS,
@@ -370,8 +364,8 @@ def build_nowcast_table(pit_table, fold_records, bpkd_asof, prognoza_d_table, id
 
 
 def walk_forward_nowcast_backtest(nowcast_table, day_type_name, n_history,
-                                  variant=NOWCAST_VARIANT, asof_labels=False,
-                                  prognoza_d_table=None, diagnostics_sink=None):
+                                  asof_labels=False, prognoza_d_table=None,
+                                  diagnostics_sink=None):
     dates = sorted(nowcast_table.loc[
         (nowcast_table["day_type"] == day_type_name) & nowcast_table[TARGET_COL].notna(), "date_cet"
     ].unique())
@@ -403,7 +397,7 @@ def walk_forward_nowcast_backtest(nowcast_table, day_type_name, n_history,
             src_kept = src[ok]
             diagnostics_sink.append({
                 "date_cet": target_date, "day_type": day_type_name,
-                "variant": variant, "n_train_rows": int(ok.sum()),
+                "n_train_rows": int(ok.sum()),
                 "n_final": int((src_kept == "final").sum()),
                 "n_proxy": int((src_kept == "proxy").sum()),
                 "n_dropped": int((~ok).sum()),
@@ -411,7 +405,7 @@ def walk_forward_nowcast_backtest(nowcast_table, day_type_name, n_history,
         train = train[ok]
         resid = resid_full[ok]
 
-        y_pred = _apply_nowcast_variant(train, test, resid, variant)
+        y_pred = _ridge_correction(train, test, resid, NOWCAST_FEATURES_RIDGE)
 
         fold = test[["date_cet", "interval_index", "run_step", "lead_min",
                      "gap_own_mean", "gap_own_last",
@@ -419,26 +413,12 @@ def walk_forward_nowcast_backtest(nowcast_table, day_type_name, n_history,
         fold["y_pred_nowcast"] = y_pred
         fold["day_type"] = day_type_name
         fold["n_history"] = n_history
-        fold["variant"] = variant
         records.append(fold)
     return pd.concat(records, ignore_index=True) if records else pd.DataFrame()
 
 
-def _apply_nowcast_variant(train, test, resid, variant):
-    """Apply the correction of one variant on top of the frozen D-1 forecast.
-
-    :param variant: "ols_ridge" (production) or "static" (backtest baseline, no correction)
-    :return: nowcast prediction per test row
-    """
-    if variant == "static":
-        return test["y_pred_d1"].to_numpy()
-    if variant == "ols_ridge":
-        return _ridge_correction(train, test, resid, NOWCAST_FEATURES_RIDGE)
-    raise ValueError(variant)
-
-
 def nowcast_live(nowcast_table, day_type_name, target_date, n_history,
-                 variant=NOWCAST_VARIANT, asof_labels=True, prognoza_d_table=None):
+                 asof_labels=True, prognoza_d_table=None):
     td = pd.Timestamp(target_date).strftime("%Y-%m-%d")
     settled = sorted(nowcast_table.loc[
         (nowcast_table["day_type"] == day_type_name)
@@ -475,10 +455,9 @@ def nowcast_live(nowcast_table, day_type_name, target_date, n_history,
     train = train[ok]
     resid = resid_full[ok]
 
-    test["y_pred_nowcast"] = _apply_nowcast_variant(train, test, resid, variant)
+    test["y_pred_nowcast"] = _ridge_correction(train, test, resid, NOWCAST_FEATURES_RIDGE)
     test["day_type"] = day_type_name
     test["n_history"] = n_history
-    test["variant"] = variant
     return test.reset_index(drop=True)
 
 
@@ -531,10 +510,10 @@ def nowcast_metrics_by_lead(nowcast_folds, buckets=NOWCAST_LEAD_BUCKETS):
     return pd.DataFrame(out)
 
 
-def nowcast_day_to_day_significance(nowcast_folds_variant, lead_lo=0, lead_hi=None):
+def nowcast_day_to_day_significance(nowcast_folds, lead_lo=0, lead_hi=None):
     from scipy import stats
 
-    d = nowcast_folds_variant.dropna(subset=[TARGET_COL]).copy()
+    d = nowcast_folds.dropna(subset=[TARGET_COL]).copy()
     d = d[d["lead_min"] >= lead_lo]
     if lead_hi is not None:
         d = d[d["lead_min"] < lead_hi]
