@@ -99,8 +99,7 @@ def run_nowcast_backtest(
             nowcast_table,
             day_type_name,
             NOWCAST_TRAIN_N_HISTORY[day_type_name],
-            asof_labels=True,
-            prognoza_d_table=inputs.prognoza_d,
+            inputs.prognoza_d,
         )
         for day_type_name in DAY_TYPES
     ]

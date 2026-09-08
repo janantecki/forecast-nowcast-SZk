@@ -28,42 +28,16 @@ def select_rolling_instances(
 def build_training_rows(
     dates: list[str],
     pit_table: pd.DataFrame,
-    extra_exclude_cols: list[str] | None = None,
 ) -> tuple[pd.DataFrame, pd.Series, pd.DataFrame]:
     rows = pit_table[pit_table["date_cet"].isin(dates)].copy()
-    columns = feature_columns(pit_table)
-    if extra_exclude_cols:
-        columns = [
-            column for column in columns if column not in extra_exclude_cols
-        ]
-    features = rows[columns]
+    features = rows[feature_columns(pit_table)]
     target = rows[TARGET_COL]
     return features, target, rows
 
 
-def compute_metrics(
-    y_true,
-    y_pred,
-    mape_epsilon: float = 20.0,
-) -> dict[str, float]:
-    y_true = np.asarray(y_true, dtype=float)
-    y_pred = np.asarray(y_pred, dtype=float)
-    error = y_pred - y_true
-    mae = np.mean(np.abs(error))
-    rmse = np.sqrt(np.mean(error**2))
-    mask = np.abs(y_true) > mape_epsilon
-    mape = (
-        np.mean(np.abs(error[mask] / y_true[mask])) * 100
-        if mask.any()
-        else np.nan
-    )
-    return {
-        "mae": mae,
-        "rmse": rmse,
-        "mape_guarded": mape,
-        "mape_excluded_frac": 1 - mask.mean(),
-        "n": len(y_true),
-    }
+def compute_metrics(y_true, y_pred) -> dict[str, float]:
+    error = np.asarray(y_pred, dtype=float) - np.asarray(y_true, dtype=float)
+    return {"mae": np.mean(np.abs(error)), "rmse": np.sqrt(np.mean(error**2))}
 
 
 def walk_forward_backtest(
@@ -71,7 +45,6 @@ def walk_forward_backtest(
     day_type_name: str,
     n_history: int,
     model_params: dict | None = None,
-    extra_exclude_cols: list[str] | None = None,
     as_of_date: str | pd.Timestamp | None = None,
     min_age_days: int | None = None,
     prognoza_d_table: pd.DataFrame | None = None,
@@ -135,12 +108,8 @@ def walk_forward_backtest(
             f"leakage: data treningowa >= target {target_date}"
         )
 
-        x_train, y_train, train_rows = build_training_rows(
-            train_dates, pit_table, extra_exclude_cols
-        )
-        x_test, _, test_rows = build_training_rows(
-            [target_date], pit_table, extra_exclude_cols
-        )
+        x_train, y_train, train_rows = build_training_rows(train_dates, pit_table)
+        x_test, _, test_rows = build_training_rows([target_date], pit_table)
 
         label_source = None
         if asof_labels:

@@ -17,15 +17,6 @@ def make_model(**params):
     return HistGradientBoostingRegressor(random_state=0, **params)
 
 
-def make_nowcast_model():
-    from sklearn.ensemble import HistGradientBoostingRegressor
-
-    return HistGradientBoostingRegressor(
-        max_leaf_nodes=7, max_iter=60, learning_rate=0.06,
-        min_samples_leaf=300, l2_regularization=1.0, random_state=0,
-    )
-
-
 class D1Model:
 
     def __init__(self, **params):

@@ -55,6 +55,9 @@ NOWCAST_LEAD_BUCKETS = (30, 60, 180, 360, 1440)
 
 NOWCAST_RIDGE_ALPHAS = (1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0)
 
+# training residuals are clipped at this quantile of |resid| before the Ridge fit
+NOWCAST_RESID_CAP_Q = 0.99
+
 # intraday change of a source against its D-1 cutoff snapshot (built in nowcast.build_nowcast_table)
 BPKD_DELTA_FEATURES = [f"bpkd_delta_{c.removeprefix('bpkd_')}" for c in BPKD_RENAME.values()]
 PK5_DELTA_FEATURES = [f"pk5_delta_{c.removeprefix('pk5_')}" for c in PK5_RENAME.values()]

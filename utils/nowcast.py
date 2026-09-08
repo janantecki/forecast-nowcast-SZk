@@ -16,6 +16,7 @@ from config_models import (
 from ml_config import (
     NOWCAST_FEATURES_RIDGE,
     NOWCAST_LEAD_BUCKETS,
+    NOWCAST_RESID_CAP_Q,
     NOWCAST_RIDGE_ALPHAS,
     NOWCAST_SOFAR_K,
 )
@@ -48,7 +49,7 @@ def _select_alpha_grouped(X, y, groups, alphas=NOWCAST_RIDGE_ALPHAS):
     return best_alpha
 
 
-def _ridge_correction(train, test, resid, feats, cap_q=0.99, coef_sink=None):
+def _ridge_correction(train, test, resid, feats):
     from sklearn.linear_model import Ridge
 
     feats = [c for c in feats if c in train.columns and c in test.columns]
@@ -76,11 +77,8 @@ def _ridge_correction(train, test, resid, feats, cap_q=0.99, coef_sink=None):
         ytr = resid[tr_mask]
         alpha = _select_alpha_grouped(Xtr, ytr, tr_dates[tr_mask])
         model = Ridge(alpha=alpha).fit(Xtr, ytr)
-        cap = float(np.quantile(np.abs(ytr), cap_q))
+        cap = float(np.quantile(np.abs(ytr), NOWCAST_RESID_CAP_Q))
         corr[te_mask] = np.clip(model.predict(Xte), -cap, cap)
-        if coef_sink is not None:
-            coef_sink.append({"bucket": b, "alpha": float(alpha), "n_train": int(tr_mask.sum()),
-                              **{f: float(w) for f, w in zip(feats, model.coef_)}})
 
     # regula dostepnosci: brak gap_own -> brak korekty
     corr[test["gap_own_mean"].isna().to_numpy()] = 0.0
@@ -269,8 +267,8 @@ def prepare_ida_table(df_ida, tz=TZ):
     return pivot.merge(exec_ts, on="date_cet", how="left")
 
 
-def build_nowcast_table(pit_table, fold_records, bpkd_asof, prognoza_d_table, ida_table=None,
-                         pk5_asof=None, redoze_table=None):
+def build_nowcast_table(pit_table, fold_records, bpkd_asof, prognoza_d_table, ida_table,
+                        pk5_asof, redoze_table):
     best = fold_records[["date_cet", "interval_index", "y_pred"]].rename(
         columns={"y_pred": "y_pred_d1"}
     )
@@ -286,24 +284,13 @@ def build_nowcast_table(pit_table, fold_records, bpkd_asof, prognoza_d_table, id
     base = base.merge(best, on=["date_cet", "interval_index"], how="inner")
     base = base.merge(prognoza_d_table, on=["date_cet", "interval_index"], how="left")
 
-    if redoze_table is not None:
-        rt = redoze_table.copy()
-        rt["interval_index"] = rt["interval_index"].astype(int)
-        base = base.merge(
-            rt[["date_cet", "interval_index"] + REDOZE_COLS],
-            on=["date_cet", "interval_index"], how="left",
-        )
-    else:
-        for c in REDOZE_COLS:
-            base[c] = np.nan
-
-    if ida_table is not None:
-        base = base.merge(ida_table, on=["date_cet", "interval_index"], how="left")
-    else:
-        base["ida2_price"] = np.nan
-        base["ida3_price"] = np.nan
-        base["ida3_minus_ida2"] = np.nan
-        base["ida_exec_ts"] = pd.NaT
+    rt = redoze_table.copy()
+    rt["interval_index"] = rt["interval_index"].astype(int)
+    base = base.merge(
+        rt[["date_cet", "interval_index"] + REDOZE_COLS],
+        on=["date_cet", "interval_index"], how="left",
+    )
+    base = base.merge(ida_table, on=["date_cet", "interval_index"], how="left")
 
     run_grid = _run_timestamps_for_dates(base["date_cet"].unique())
     run_grid_by_date = {
@@ -344,15 +331,14 @@ def build_nowcast_table(pit_table, fold_records, bpkd_asof, prognoza_d_table, id
     for c in BPKD_RENAME.values():
         rows[f"bpkd_delta_{c.removeprefix('bpkd_')}"] = rows[c] - rows[f"{c}_d1snap"]
 
-    if pk5_asof is not None:
-        pk5_step = pk5_asof[pk5_asof["asof_step"] >= 0].rename(columns={"asof_step": "run_step"})
-        rows = rows.merge(pk5_step, on=["date_cet", "interval_index", "run_step"], how="left")
-        pk5_base_snap = pk5_asof[pk5_asof["asof_step"] == -1].drop(columns=["asof_step"])
-        rows = rows.merge(
-            pk5_base_snap, on=["date_cet", "interval_index"], how="left", suffixes=("", "_d1snap")
-        )
-        for c in PK5_RENAME.values():
-            rows[f"pk5_delta_{c.removeprefix('pk5_')}"] = rows[c] - rows[f"{c}_d1snap"]
+    pk5_step = pk5_asof[pk5_asof["asof_step"] >= 0].rename(columns={"asof_step": "run_step"})
+    rows = rows.merge(pk5_step, on=["date_cet", "interval_index", "run_step"], how="left")
+    pk5_base_snap = pk5_asof[pk5_asof["asof_step"] == -1].drop(columns=["asof_step"])
+    rows = rows.merge(
+        pk5_base_snap, on=["date_cet", "interval_index"], how="left", suffixes=("", "_d1snap")
+    )
+    for c in PK5_RENAME.values():
+        rows[f"pk5_delta_{c.removeprefix('pk5_')}"] = rows[c] - rows[f"{c}_d1snap"]
 
     rdn_col = "rdn__dayahead_price[EUR/MWh]"
     if "ida2_price" in rows.columns and rdn_col in rows.columns:
@@ -363,9 +349,7 @@ def build_nowcast_table(pit_table, fold_records, bpkd_asof, prognoza_d_table, id
     return rows
 
 
-def walk_forward_nowcast_backtest(nowcast_table, day_type_name, n_history,
-                                  asof_labels=False, prognoza_d_table=None,
-                                  diagnostics_sink=None):
+def walk_forward_nowcast_backtest(nowcast_table, day_type_name, n_history, prognoza_d_table):
     dates = sorted(nowcast_table.loc[
         (nowcast_table["day_type"] == day_type_name) & nowcast_table[TARGET_COL].notna(), "date_cet"
     ].unique())
@@ -377,31 +361,16 @@ def walk_forward_nowcast_backtest(nowcast_table, day_type_name, n_history,
         train = nowcast_table[nowcast_table["date_cet"].isin(train_dates)]
         test = nowcast_table[nowcast_table["date_cet"] == target_date]
 
-        if asof_labels:
-            if prognoza_d_table is None:
-                raise ValueError("asof_labels=True wymaga prognoza_d_table")
-            # jeden moment decyzyjny na dobe X = jej poczatek (00:00 Europe/Warsaw)
-            decision_ts = pd.Timestamp(target_date, tz=TZ)
-            y_label, src = build_training_target_asof(
-                train, prognoza_d_table, decision_ts=decision_ts,
-                historical=True, return_source=True,
-            )
-        else:
-            y_label = train[TARGET_COL]
-            src = None
+        # one decision moment per day X: its start (00:00 Europe/Warsaw)
+        decision_ts = pd.Timestamp(target_date, tz=TZ)
+        y_label, _ = build_training_target_asof(
+            train, prognoza_d_table, decision_ts=decision_ts,
+            historical=True, return_source=True,
+        )
         resid_full = y_label - train["y_pred_d1"]
         ok = y_label.notna() & train["y_pred_d1"].notna()
         if ok.sum() == 0:
             continue
-        if diagnostics_sink is not None and asof_labels:
-            src_kept = src[ok]
-            diagnostics_sink.append({
-                "date_cet": target_date, "day_type": day_type_name,
-                "n_train_rows": int(ok.sum()),
-                "n_final": int((src_kept == "final").sum()),
-                "n_proxy": int((src_kept == "proxy").sum()),
-                "n_dropped": int((~ok).sum()),
-            })
         train = train[ok]
         resid = resid_full[ok]
 
@@ -417,8 +386,7 @@ def walk_forward_nowcast_backtest(nowcast_table, day_type_name, n_history,
     return pd.concat(records, ignore_index=True) if records else pd.DataFrame()
 
 
-def nowcast_live(nowcast_table, day_type_name, target_date, n_history,
-                 asof_labels=True, prognoza_d_table=None):
+def nowcast_live(nowcast_table, day_type_name, target_date, n_history, prognoza_d_table):
     td = pd.Timestamp(target_date).strftime("%Y-%m-%d")
     settled = sorted(nowcast_table.loc[
         (nowcast_table["day_type"] == day_type_name)
@@ -438,16 +406,11 @@ def nowcast_live(nowcast_table, day_type_name, target_date, n_history,
             f"brak wierszy nowcast dla {td} -- czy sa prognoza D-1 (fold) i prognoza_d?"
         )
 
-    if asof_labels:
-        if prognoza_d_table is None:
-            raise ValueError("asof_labels=True wymaga prognoza_d_table")
-        decision_ts = pd.Timestamp(td, tz=TZ)
-        y_label, _ = build_training_target_asof(
-            train, prognoza_d_table, decision_ts=decision_ts,
-            historical=True, return_source=True,
-        )
-    else:
-        y_label = train[TARGET_COL]
+    decision_ts = pd.Timestamp(td, tz=TZ)
+    y_label, _ = build_training_target_asof(
+        train, prognoza_d_table, decision_ts=decision_ts,
+        historical=True, return_source=True,
+    )
     resid_full = y_label - train["y_pred_d1"]
     ok = y_label.notna() & train["y_pred_d1"].notna()
     if ok.sum() == 0:
@@ -510,13 +473,10 @@ def nowcast_metrics_by_lead(nowcast_folds, buckets=NOWCAST_LEAD_BUCKETS):
     return pd.DataFrame(out)
 
 
-def nowcast_day_to_day_significance(nowcast_folds, lead_lo=0, lead_hi=None):
+def nowcast_day_to_day_significance(nowcast_folds):
     from scipy import stats
 
     d = nowcast_folds.dropna(subset=[TARGET_COL]).copy()
-    d = d[d["lead_min"] >= lead_lo]
-    if lead_hi is not None:
-        d = d[d["lead_min"] < lead_hi]
     if d.empty:
         return {"n_days": 0, "mean_delta_mae": np.nan, "paired_t": np.nan, "paired_p": np.nan}
 

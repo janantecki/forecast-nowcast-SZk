@@ -128,7 +128,6 @@ def nowcast_for_date(
         dt_target,
         target_date,
         nowcast_n[dt_target],
-        asof_labels=True,
         prognoza_d_table=inputs.prognoza_d,
     )
     return d1_forecast, live_rows
@@ -262,7 +261,6 @@ def _variant_nowcast_boards(
                 dt_target,
                 target_date,
                 n_train,
-                asof_labels=True,
                 prognoza_d_table=inputs.prognoza_d,
             )
         except RuntimeError as exc:
