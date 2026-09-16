@@ -102,9 +102,7 @@ def nowcast_for_date(
     pit_table = build_pit_table_cached(
         start, target_date, cutoff_hour=cutoff_hour, force_refresh=force_refresh_caches
     )
-    inputs = build_nowcast_inputs(
-        pit_table, target_date, cutoff_hour=cutoff_hour, force_refresh=force_refresh_caches
-    )
+    inputs = build_nowcast_inputs(pit_table)
 
     models = train_models(
         pit_table, as_of_date=target_date, per_day_type=d1_config
@@ -314,9 +312,7 @@ def build_publish_frame(
     )
     boards: dict[int, pd.DataFrame] = {}
     if target_date == today and variant_forecasts:
-        inputs = build_nowcast_inputs(
-            pit_table, target_date, cutoff_hour=cutoff_hour, force_refresh=force_refresh_caches
-        )
+        inputs = build_nowcast_inputs(pit_table)
         boards = _variant_nowcast_boards(
             pit_table,
             variant_forecasts,

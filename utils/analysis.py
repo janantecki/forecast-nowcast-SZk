@@ -29,7 +29,7 @@ def run_nowcast_backtest(
     Every fold row carries both y_pred_nowcast and the uncorrected y_pred_d1, so the
     baseline needs no run of its own.
 
-    :param force_refresh_caches: rebuild the PIT and as-of BPKD/PK5 caches from source
+    :param force_refresh_caches: rebuild every day of the window in the per-day stores
     :return: fold records, also stored as parquet
     """
     store_path = store_path or os.path.join(CACHE_DIR, "nowcast_folds.parquet")
@@ -37,9 +37,7 @@ def run_nowcast_backtest(
     pit_table = build_pit_table_cached(
         start, end, cutoff_hour=cutoff_hour, force_refresh=force_refresh_caches
     )
-    inputs = build_nowcast_inputs(
-        pit_table, end, cutoff_hour=cutoff_hour, force_refresh=force_refresh_caches
-    )
+    inputs = build_nowcast_inputs(pit_table)
     fold_records = build_honest_fold_records(
         pit_table, prognoza_d_table=inputs.prognoza_d, as_of_date=end
     )

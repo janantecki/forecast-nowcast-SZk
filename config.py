@@ -12,8 +12,15 @@ os.environ.pop("IP_PRODUCTION", None)
 TZ = "Europe/Warsaw"
 CACHE_DIR = os.path.join(os.path.dirname(__file__), "data_cache")
 
-BPKD_ASOF_CACHE_FILENAME = "bpkd_intraday_asof15min_12mo.parquet"
-PK5_ASOF_CACHE_FILENAME = "pk5_intraday_asof15min_12mo.parquet"
+# per-day parquet stores in CACHE_DIR; a run downloads and rebuilds only the days that are
+# missing or younger than STORE_REFRESH_DAYS (SK settles ~4 days after delivery), the rest is final
+STORE_REFRESH_DAYS = 7
+PIT_STORE_FILENAME = "pit_features.parquet"
+BPKD_ASOF_STORE_FILENAME = "bpkd_asof.parquet"
+PK5_ASOF_STORE_FILENAME = "pk5_asof.parquet"
+PROGNOZA_D_STORE_FILENAME = "prognoza_d.parquet"
+IDA_STORE_FILENAME = "ida.parquet"
+REDOZE_STORE_FILENAME = "redoze.parquet"
 D1_FOLDS_CACHE_FILENAME = "d1_folds_variants.parquet"
 
 PUBLISH_D1_N_HISTORY_VARIANTS = [15, 30, 60, 90]

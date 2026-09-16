@@ -73,13 +73,13 @@ Pakiet `utils/`:
 
 | plik | zawartość |
 |---|---|
-| `download_data.py` | pobieranie źródeł z MongoDB (PyXoog): SK, BPKD, PKD, PK5, CMB, RDN (ENTSO-E), fixing TGE, IDA, redoze; retry na wyścig uploadu GridFS (plik bieżącej doby bywa w trakcie zapisu) |
+| `download_data.py` | pobieranie źródeł z MongoDB (PyXoog): SK, BPKD, PKD, PK5, CMB, RDN (ENTSO-E), fixing TGE, IDA, redoze. Pliki GridFS (BPKD, PK5, ENTSO-E) schodzą miesiąc po miesiącu i każdy miesiąc jest od razu redukowany (tylko potrzebne kolumny; z ~600 migawek scrapera na dobę zostają te, które zmieniły wartość — odpowiedź „ostatnia publikacja przed chwilą T" jest identyczna), inaczej surowe BPKD za 200 dni to 11,5 mln wierszy i 8,6 GB RAM. Retry na wyścig uploadu GridFS (plik bieżącej doby bywa w trakcie zapisu) |
 | `data_processing.py` | budowa tabeli cech: filtr „co było wiadome o 20:00", obsługa zmiany czasu, łączenie źródeł, cechy kalendarzowe, etykiety liczone na moment decyzji, wybór zestawu cech (`feature_columns`) |
 | `model.py` | `make_model` (HGBR D-1) + `D1Model` (fit/predict, pamięta kolumny cech); modele trenują się w pamięci przy każdym `publish`, nic nie jest zapisywane na dysk |
 | `backtesting.py` | walk-forward D-1 na etykietach as-of (`walk_forward_backtest`), budowa wierszy treningowych, `build_honest_fold_records` (zwalidowana konfiguracja per typ dnia — wsad treningowy nowcastu) |
 | `inference.py` | produkcyjne D-1: `train_models` (model per typ dnia, okno `n_history` ostatnich dni tego typu), `forecast_day` (96 kwadransów z metadanymi decyzji) |
 | `nowcast.py` | tabela nowcastu (interwał × uruchomienie), korekta Ridge per bucket leadu, walk-forward korekty (każdy fold niesie też nieskorygowane `y_pred_d1`, więc baseline nie wymaga osobnego przebiegu), `nowcast_live` (jeden dzień, także nierozliczony — „dzisiaj") i `nowcast_board` (redukcja do 1 wiersza na interwał) |
-| `features.py` | wejścia: tabela point-in-time (z cache parquet), `prognoza_d`, migawki as-of BPKD/PK5, `build_nowcast_inputs` (jedno pobranie na przebieg), okno historii dobierane z typu dnia |
+| `features.py` | store'y per doba w `data_cache/` (tabela PIT, as-of BPKD/PK5, `prognoza_d`, IDA, redoze): `refresh_stores` pobiera i przelicza wyłącznie doby brakujące albo młodsze niż `STORE_REFRESH_DAYS` (SK rozlicza się ~4 dni po dostawie), starsze są ostateczne i czytane z dysku; jedno pobranie zasila wszystkie store'y. `build_pit_table_cached` i `build_nowcast_inputs` tylko czytają. Okno historii dobierane z typu dnia |
 | `analysis.py` | przebieg badawczy: `run_nowcast_backtest` + raport MAE per lead (nowcast vs nasza D-1 vs PSE) i istotność dzień-do-dnia |
 | `production.py` | przebiegi produkcyjne: `nowcast_for_date` (live D-1 + korekta jednego dnia) i `build_publish_frame` (4 warianty D-1, korekta osobno per wariant, forward-only) |
 | `post_process.py` | kształtowanie ramki do bazy: 1 wiersz na interwał, kolumny `forecast_d1_<n>`/`nowcast_<n>`, kolumny wymagane przez PyXoog i Power BI, dtypy |
@@ -93,3 +93,5 @@ z typu dnia (dzień roboczy ≈ 200 dni wstecz, weekend ≈ 225 — bo okna licz
 *danego typu*). 
 
 Publikacja: `python main.py publish today` — gęsta ramka (1 wiersz na interwał, 4 warianty D-1 + nowcast per wariant) leci do GridFS `xoog_operator`, pliki miesięczne. Interwały, które się zaczęły, zostają zamrożone (forward-only); `--dry-run` zapisuje ramkę do `data_cache/` bez zapisu do Mongo. Dataflow Power BI — w przygotowaniu.
+
+`data_cache/` na runnerze przeżywa między uruchomieniami (`GIT_CLEAN_FLAGS` w `.gitlab-ci.yml`), więc pierwszy przebieg buduje store'y za ~200 dni (kilka minut), każdy kolejny dociąga tylko ostatnie `STORE_REFRESH_DAYS` dób. `--force-refresh-caches` przelicza całe okno od zera.

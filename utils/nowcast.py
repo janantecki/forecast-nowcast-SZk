@@ -1,8 +1,7 @@
 import numpy as np
 import pandas as pd
-import os
 
-from config import BPKD_ASOF_CACHE_FILENAME, CACHE_DIR, PK5_ASOF_CACHE_FILENAME, TZ
+from config import TZ
 from config_models import (
     BASE_FORECAST_COL,
     BPKD_FEATURE_COLS,
@@ -153,14 +152,6 @@ def build_bpkd_asof_table(df_bpkd, pit_grid, cutoff_hour=20, tz=TZ):
     return merged.rename(columns=BPKD_RENAME)
 
 
-def load_bpkd_intraday_cache(filename=BPKD_ASOF_CACHE_FILENAME):
-    path = os.path.join(CACHE_DIR, filename)
-    d = pd.read_parquet(path)
-    d["interval_index"] = d["interval_index"].astype(int)
-    d["asof_step"] = d["asof_step"].astype(int)
-    return d
-
-
 def build_pk5_asof_table(df_pk5, pit_grid, cutoff_hour=20, tz=TZ):
     from utils.data_processing import _abs_hour, _to_tz_aware, build_cutoff_map
 
@@ -216,14 +207,6 @@ def build_pk5_asof_table(df_pk5, pit_grid, cutoff_hour=20, tz=TZ):
     )
     merged = merged.drop(columns=["_query_ts", "exec_datetime_cet", "_abs_hour", "datetime_timezone"])
     return merged.rename(columns=PK5_RENAME)
-
-
-def load_pk5_intraday_cache(filename=PK5_ASOF_CACHE_FILENAME):
-    path = os.path.join(CACHE_DIR, filename)
-    d = pd.read_parquet(path)
-    d["interval_index"] = d["interval_index"].astype(int)
-    d["asof_step"] = d["asof_step"].astype(int)
-    return d
 
 
 def _sofar_features(day_df, run_ts):
