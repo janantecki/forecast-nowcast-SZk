@@ -6,21 +6,26 @@ from dataclasses import dataclass
 from typing import Callable
 
 import pandas as pd
+import pytz
 from gridfs.errors import NoFile
 
+from PyXoog import convert_datetime_timezone_datatype
 from PyXoog.mongo_db import (
     connect_client_file,
     connect_client_json,
+    create_read_config_file,
+    create_read_config_json,
     download_file,
     download_json,
 )
-from PyXoog.mongo_db.mongo_config import MongoReadFileConfig
+from PyXoog.mongo_db.mongo_config import MongoReadFileConfig, MongoReadJsonConfig
 
-from config import TZ, create_mongo_read_configs
+from config import MONGO_SOURCES, TZ
 from config_models import (
     BPKD_FEATURE_COLS,
     ENTSOE_PRICE_COLS,
     PK5_FEATURE_COLS,
+    REDOZE_COLS,
     REDOZE_RENAME,
 )
 
@@ -28,26 +33,57 @@ GRIDFS_RETRIES = 4
 GRIDFS_RETRY_DELAY_S = 4.0
 
 
+def read_config(source: str, start: str, end: str) -> MongoReadJsonConfig | MongoReadFileConfig:
+    """PyXoog read config of a MONGO_SOURCES entry for the delivery dates [start, end].
+
+    :param source: key in MONGO_SOURCES
+    :return: file config for GridFS sources, JSON config for collections
+    """
+    spec = MONGO_SOURCES[source]
+    factory = create_read_config_file if "file_name" in spec else create_read_config_json
+    return factory(start=start, end=end, **spec)
+
+
+def tz_aware_datetime_timezone(df: pd.DataFrame) -> pd.DataFrame:
+    """Convert datetime_timezone to tz-aware TZ with PyXoog, once, at the download boundary.
+
+    Every frame leaving this module carries a tz-aware datetime_timezone; downstream code
+    relies on that and never converts again.
+
+    :return: the frame with the column converted in place, frames without it pass through
+    """
+    if df.empty or "datetime_timezone" not in df.columns:
+        return df
+    return convert_datetime_timezone_datatype(df, time_zone=pytz.timezone(TZ), sort_values=False)
+
+
+def _download_json(source: str, start: str, end: str, **kwargs) -> pd.DataFrame:
+    """Download a JSON collection source.
+
+    :param kwargs: passed to PyXoog download_json, e.g. get_exec_datetime_cet
+    :return: rows with tz-aware datetime_timezone
+    """
+    config = read_config(source, start, end)
+    return tz_aware_datetime_timezone(download_json(config, connect_client_json(config), **kwargs))
+
+
 def _download_file_with_retry(config: MongoReadFileConfig) -> pd.DataFrame:
     """Download a GridFS file, retrying on the upload race of the current-day file.
 
-    :param config: PyXoog read config of the file
     :return: downloaded DataFrame
     """
-    last_error: Exception | None = None
+    file_system, _ = connect_client_file(config)
     for attempt in range(1, GRIDFS_RETRIES + 1):
-        file_system, _ = connect_client_file(config)
         try:
             return download_file(config, file_system)
-        except NoFile as exc:
-            last_error = exc
-            if attempt < GRIDFS_RETRIES:
-                logging.warning(
-                    "GridFS NoFile for %s (attempt %d/%d), upload race, retrying in %.0fs",
-                    config.file_name, attempt, GRIDFS_RETRIES, GRIDFS_RETRY_DELAY_S,
-                )
-                time.sleep(GRIDFS_RETRY_DELAY_S)
-    raise last_error
+        except NoFile:
+            if attempt == GRIDFS_RETRIES:
+                raise
+            logging.warning(
+                "GridFS NoFile for %s (attempt %d/%d), upload race, retrying in %.0fs",
+                config.file_name, attempt, GRIDFS_RETRIES, GRIDFS_RETRY_DELAY_S,
+            )
+            time.sleep(GRIDFS_RETRY_DELAY_S)
 
 
 def _month_windows(start: str, end: str) -> list[tuple[str, str]]:
@@ -76,15 +112,15 @@ def _download_file_by_month(
     PyXoog loads whole monthly parquet files into memory; reducing right after each one
     keeps the peak at a single raw month instead of the whole window.
 
-    :param source: key in create_mongo_read_configs
+    :param source: key in MONGO_SOURCES
     :param reduce: drops the rows and columns the pipeline does not read
     :return: concatenated reduced months, empty frame when nothing was found
     """
     parts = []
     for month_start, month_end in _month_windows(start, end):
-        raw = _download_file_with_retry(create_mongo_read_configs(month_start, month_end)[source])
+        raw = _download_file_with_retry(read_config(source, month_start, month_end))
         if not raw.empty:
-            parts.append(reduce(raw))
+            parts.append(reduce(tz_aware_datetime_timezone(raw)))
     return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
 
 
@@ -142,8 +178,7 @@ def download_model_inputs(start: str, end: str) -> DownloadedData:
 
 
 def fetch_sk(start: str, end: str) -> pd.DataFrame:
-    config = create_mongo_read_configs(start, end)["sk"]
-    return download_json(config, connect_client_json(config))
+    return _download_json("sk", start, end)
 
 
 def fetch_bpkd(start: str, end: str) -> pd.DataFrame:
@@ -153,8 +188,7 @@ def fetch_bpkd(start: str, end: str) -> pd.DataFrame:
 
 
 def fetch_pkd(start: str, end: str) -> pd.DataFrame:
-    config = create_mongo_read_configs(start, end)["pkd"]
-    return download_json(config, connect_client_json(config))
+    return _download_json("pkd", start, end)
 
 
 def fetch_pk5(start: str, end: str) -> pd.DataFrame:
@@ -164,8 +198,7 @@ def fetch_pk5(start: str, end: str) -> pd.DataFrame:
 
 
 def fetch_cmb_prices(start: str, end: str) -> pd.DataFrame:
-    config = create_mongo_read_configs(start, end)["cmb"]
-    return download_json(config, connect_client_json(config))
+    return _download_json("cmb", start, end)
 
 
 def fetch_entsoe_dayahead(start: str, end: str) -> pd.DataFrame:
@@ -173,22 +206,25 @@ def fetch_entsoe_dayahead(start: str, end: str) -> pd.DataFrame:
 
 
 def fetch_fix1(start: str, end: str) -> pd.DataFrame:
-    config = create_mongo_read_configs(start, end)["fix1"]
-    return download_json(config, connect_client_json(config))
+    return _download_json("fix1", start, end)
 
 
 def fetch_ida_auctions(start: str, end: str) -> pd.DataFrame:
-    config = create_mongo_read_configs(start, end)["ida"]
-    df = download_json(config, connect_client_json(config), get_exec_datetime_cet=True)
+    df = _download_json("ida", start, end, get_exec_datetime_cet=True)
     if df.empty:
         return df
     return df[df["step"] == "PL"].rename(columns={"object": "auction"}).drop(columns=["step"])
 
 
 def fetch_redoze(start: str, end: str) -> pd.DataFrame:
-    config = create_mongo_read_configs(start, end)["redoze"]
-    df = download_json(config, connect_client_json(config))
-    return df.rename(columns=REDOZE_RENAME)
+    """Non-market RES redispatch per interval, only the columns the nowcast reads.
+
+    :return: date_cet, interval_index + REDOZE_COLS, empty frame when nothing was found
+    """
+    df = _download_json("redoze", start, end).rename(columns=REDOZE_RENAME)
+    if df.empty:
+        return df
+    return df[["date_cet", "interval_index"] + REDOZE_COLS]
 
 
 def select_existing(df: pd.DataFrame, cols: list[str], label: str = "") -> list[str]:

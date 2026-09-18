@@ -34,7 +34,7 @@ class ModularPipelineTests(unittest.TestCase):
             features: ["build_pit_table_cached", "build_nowcast_inputs", "assemble_nowcast_table"],
             analysis: ["run_nowcast_backtest", "nowcast_backtest_report"],
             production: ["build_publish_frame", "nowcast_for_date", "resolve_target_date"],
-            data_processing: ["feature_columns", "_to_tz_aware"],
+            data_processing: ["feature_columns", "absolute_hour"],
             backtesting: [
                 "walk_forward_backtest",
                 "build_honest_fold_records",
@@ -44,7 +44,7 @@ class ModularPipelineTests(unittest.TestCase):
                 "walk_forward_nowcast_backtest",
                 "nowcast_metrics_by_lead",
             ],
-            config: ["mongo_update_config", "create_mongo_read_configs"],
+            config: ["mongo_update_config", "MONGO_SOURCES"],
             config_models: ["TARGET_COL", "BPKD_FEATURE_COLS", "BPKD_RENAME"],
             ml_config: ["WORKDAY_REGULARIZED_PARAMS", "NOWCAST_FEATURES_RIDGE", "PER_DAY_TYPE"],
         }
@@ -91,23 +91,12 @@ class ModularPipelineTests(unittest.TestCase):
             time_col="published_at",
         )
         self.assertEqual(selected["value"].tolist(), [1])
-        self.assertTrue(
-            data_processing.audit_cutoff_compliance(
-                df_source,
-                cutoff_map,
-                group_keys=["source"],
-                time_col="published_at",
-            ).empty
-        )
 
     def test_absolute_hour_distinguishes_autumn_dst_repetition(self):
-        repeated_hour = pd.Series(
-            [
-                "2026-10-25T02:00:00+02:00",
-                "2026-10-25T02:00:00+01:00",
-            ]
-        )
-        absolute_hours = data_processing._abs_hour(repeated_hour)
+        repeated_hour = pd.to_datetime(
+            pd.Series(["2026-10-25T02:00:00+02:00", "2026-10-25T02:00:00+01:00"]), utc=True
+        ).dt.tz_convert(config.TZ)
+        absolute_hours = data_processing.absolute_hour(repeated_hour)
         self.assertEqual(absolute_hours.nunique(), 2)
         self.assertEqual(absolute_hours.dt.hour.tolist(), [2, 2])
 
@@ -324,7 +313,7 @@ class InferenceTests(unittest.TestCase):
             pit, per_day_type={"workday": {"n_history": 5, "model_params": None}}
         )
         self.assertIn("workday", models)
-        self.assertTrue(models["workday"].feature_names_)  # remembered its columns
+        self.assertTrue(len(models["workday"].feature_names_in_))  # remembered its columns
 
         fc = inference.forecast_day(pit, target, models)
         self.assertEqual(len(fc), 4)

@@ -1,8 +1,10 @@
+from __future__ import annotations
+
 import numpy as np
 import pandas as pd
 
 from config_models import BASE_FORECAST_COL, TARGET_COL
-from ml_config import DEFAULT_N_HISTORY, WORKDAY_REGULARIZED_PARAMS
+from ml_config import PER_DAY_TYPE
 from utils.data_processing import (
     build_cutoff_map,
     build_training_target_asof,
@@ -17,6 +19,10 @@ def select_rolling_instances(
     target_date: str,
     n: int,
 ) -> list[str] | None:
+    """The last n dates strictly before target_date.
+
+    :return: training dates, None when fewer than n are available
+    """
     past_dates = [date for date in available_dates_sorted if date < target_date]
     if len(past_dates) < n:
         return None
@@ -27,10 +33,17 @@ def build_training_rows(
     dates: list[str],
     pit_table: pd.DataFrame,
 ) -> tuple[pd.DataFrame, pd.Series, pd.DataFrame]:
+    """Feature matrix, target and full rows of the given delivery dates.
+
+    :return: features, target, rows
+    """
     rows = pit_table[pit_table["date_cet"].isin(dates)].copy()
-    features = rows[feature_columns(pit_table)]
-    target = rows[TARGET_COL]
-    return features, target, rows
+    return rows[feature_columns(pit_table)], rows[TARGET_COL], rows
+
+
+def varying_columns(features: pd.DataFrame) -> list[str]:
+    """Feature columns with more than one distinct value, constants carry no signal."""
+    return [column for column in features.columns if features[column].nunique(dropna=True) > 1]
 
 
 def walk_forward_backtest(
@@ -68,19 +81,12 @@ def walk_forward_backtest(
     cutoff_map = build_cutoff_map(pd.Series(evaluation_dates), cutoff_hour=cutoff_hour)
 
     records = []
-
     for target_date in evaluation_dates:
-        # pula treningowa pelna (sprzed filtra only_dates); daty >= target odcina
-        # select_rolling_instances
-        train_dates = select_rolling_instances(
-            training_candidate_dates,
-            target_date,
-            n_history,
-        )
+        train_dates = select_rolling_instances(training_candidate_dates, target_date, n_history)
         if train_dates is None:
             continue
         assert all(date < target_date for date in train_dates), (
-            f"leakage: data treningowa >= target {target_date}"
+            f"leakage: training date >= target {target_date}"
         )
 
         x_train, y_train, train_rows = build_training_rows(train_dates, pit_table)
@@ -95,12 +101,7 @@ def walk_forward_backtest(
             min_age_days=min_age_days,
             return_source=True,
         )
-
-        if (
-            len(x_test) == 0
-            or y_train.isna().all()
-            or x_train.isna().all(axis=None)
-        ):
+        if len(x_test) == 0 or y_train.isna().all() or x_train.isna().all(axis=None):
             continue
 
         train_mask = y_train.notna()
@@ -119,20 +120,13 @@ def walk_forward_backtest(
         if len(x_train) == 0:
             continue
 
-        varying_columns = [
-            column
-            for column in x_train.columns
-            if x_train[column].nunique(dropna=True) > 1
-        ]
-        if not varying_columns:
+        columns = varying_columns(x_train)
+        if not columns:
             continue
-        x_train = x_train[varying_columns]
-        x_test = x_test[varying_columns]
+        x_train, x_test = x_train[columns], x_test[columns]
 
-        assert not y_train.isna().any(), "y_train zawiera NaN po maskowaniu -- blad logiki as-of"
-        model = make_model(**model_params).fit(x_train, y_train)
-        y_pred_raw = model.predict(x_test)
-        y_pred = np.asarray(y_pred_raw, dtype=float)
+        assert not y_train.isna().any(), "y_train has NaN after masking, as-of labelling bug"
+        y_pred = np.asarray(make_model(**model_params).fit(x_train, y_train).predict(x_test), dtype=float)
         if np.isnan(y_pred).any():
             continue
 
@@ -144,11 +138,7 @@ def walk_forward_backtest(
         fold["n_history"] = n_history
         records.append(fold)
 
-    return (
-        pd.concat(records, ignore_index=True)
-        if records
-        else pd.DataFrame()
-    )
+    return pd.concat(records, ignore_index=True) if records else pd.DataFrame()
 
 
 def build_honest_fold_records(
@@ -161,15 +151,10 @@ def build_honest_fold_records(
 ) -> pd.DataFrame:
     """Walk-forward folds of the validated D-1 setup, the training base of the nowcast.
 
-    :param per_day_type: n_history and model_params per day type, defaults to the
-        validated production setup
+    :param per_day_type: n_history and model_params per day type, defaults to PER_DAY_TYPE
     :return: concatenated folds of every day type
     """
-    per_day_type = per_day_type or {
-        "workday": {"n_history": 90, "model_params": WORKDAY_REGULARIZED_PARAMS},
-        "saturday": {"n_history": DEFAULT_N_HISTORY["saturday"], "model_params": None},
-        "sunday": {"n_history": DEFAULT_N_HISTORY["sunday"], "model_params": None},
-    }
+    per_day_type = per_day_type or PER_DAY_TYPE
     all_folds = []
     for day_type_name, cfg in per_day_type.items():
         folds = walk_forward_backtest(
