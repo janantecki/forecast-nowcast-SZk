@@ -89,7 +89,9 @@ def add_required_columns_for_db(df: pd.DataFrame, exec_ts: pd.Timestamp) -> pd.D
     df["interval_type"] = "15min"
     df["year"] = df["datetime_timezone"].dt.year
     df["month"] = df["datetime_timezone"].dt.month
-    df["hour"] = df["datetime_timezone"].dt.hour + 1
+    # xoog convention: hour 1..24, 1..23 / 1..25 on time-change days, so from the interval
+    # position, not from the clock (the clock repeats 02:00 in October)
+    df["hour"] = (df["interval_index"] - 1) // 4 + 1
     df["exec_datetime_cet"] = exec_ts
     df["ID"] = df["datetime_timezone"].astype(str)
     target_dtypes = {
