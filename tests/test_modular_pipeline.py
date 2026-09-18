@@ -67,7 +67,6 @@ class ModularPipelineTests(unittest.TestCase):
         forbidden = {
             config_models.TARGET_COL,
             config_models.INTRADAY_FORECAST_COL,
-            *config_models.SK_PRICE_COLS_INTRADAY,
         }
         self.assertTrue(forbidden.isdisjoint(features))
 

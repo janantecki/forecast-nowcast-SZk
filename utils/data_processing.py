@@ -15,8 +15,6 @@ from config_models import (
     PROGNOZA_D_PUB_LAG_MIN,
     SK_FINAL_SETTLEMENT_DAYS,
     SK_FORECAST_COLS,
-    SK_PRICE_COLS_ACTUAL,
-    SK_PRICE_COLS_INTRADAY,
     SOURCE_PREFIXES,
     TARGET_COL,
 )
@@ -226,9 +224,7 @@ def create_pit_feature_table(
                 [column], SOURCE_PREFIXES["rdn"], KEYS,
             )
 
-    sk_columns = select_existing(
-        df_sk, SK_FORECAST_COLS + SK_PRICE_COLS_INTRADAY + [TARGET_COL] + SK_PRICE_COLS_ACTUAL, "SK"
-    )
+    sk_columns = select_existing(df_sk, SK_FORECAST_COLS + [TARGET_COL], "SK")
     sk_slim = df_sk[KEYS + sk_columns].copy()
     sk_slim["date_cet"] = sk_slim["date_cet"].astype(str)
     df_output = df_output.merge(sk_slim, on=KEYS, how="left")

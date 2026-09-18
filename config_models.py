@@ -19,21 +19,11 @@ class SKColumns(StrEnum):
     intraday_forecast_d = "prognozowany_stan_zakontraktowania_KSE_wyznaczony_w_dobie_d[MWh]"
 
 
-class SKPriceColumns(StrEnum):
-    niezbilansowana = "cena_energii_niezbilansowana[PLN/MWh]"
-    krancowa_bo = "cena_krancowej_oferty_na_energie_bilansujaca_w_planie_BPKD_BO[PLN/MWh]"
-    aktywowana_poza_rr = "cena_energii_bilansujacej_aktywowanej_poza_platforma_RR[PLN/MWh]"
-    srednia_wazona = "srednia_wazona_cena_energii_bilansujacej[PLN/MWh]"
-
-
 TARGET_COL = SKColumns.target.value
 BASE_FORECAST_COL = SKColumns.base_forecast_d1.value
 INTRADAY_FORECAST_COL = SKColumns.intraday_forecast_d.value
 
 SK_FORECAST_COLS = [BASE_FORECAST_COL]
-SK_PRICE_COLS_ACTUAL = [c.value for c in SKPriceColumns]
-# settled prices have a "prognozowana_" twin published during the delivery day
-SK_PRICE_COLS_INTRADAY = ["prognozowana_" + c for c in SK_PRICE_COLS_ACTUAL]
 
 BPKD_RENAME = {
     "zapotrzebowanie_na_moc_KSE[MW]": "bpkd_zapotrzebowanie",
