@@ -13,6 +13,3 @@ venv/
 
 # dane robocze i artefakty (odtwarzalne)
 data_cache/
-
-# przejsciowy artefakt update_file (sprzatany w publish, moze zostac po crashu)
-PL_StanZakontraktowania_forecast.parquet.gzip

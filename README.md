@@ -64,21 +64,21 @@ Katalog główny:
 
 | plik | zawartość |
 |---|---|
-| `config.py` | fakty o danych i zwalidowany setup (jeden zestaw cech, jedna korekta — nic do wyboru z CLI): nazwy kolumn (w tym enumy SK), strefa czasowa, cache, cykl życia danych (ostateczna wartość SK ~D+4, lag publikacji `prognoza_d` ~30 min) + typowane obiekty konfiguracji CLI |
+| `config.py` | same stałe: strefa czasowa, katalog i pliki cache, warianty publikacji, opis źródeł Mongo (`MONGO_SOURCES`: baza + kolekcja albo plik) i konfiguracja zapisu PyXoog (`mongo_update_config`) |
 | `ml_config.py` | pokrętła modelowe: okna `n_history`, regularyzacja workday, cechy i parametry korekty Ridge |
 | `main.py` | CLI `nowcast-backtest` / `publish` + zapis ramki do Mongo; cała logika siedzi w `utils/` |
-| `config_models.py` | typowane obiekty: enumy nazw kolumn źródeł, konfiguracje CLI, `NowcastInputs` (zestaw źródeł śróddziennych) |
+| `config_models.py` | typowane obiekty: enumy nazw kolumn SK, mapy nazw BPKD/PK5/redoze, cykl życia danych (ostateczna wartość SK ~D+4, lag publikacji `prognoza_d` ~30 min), `NowcastInputs` (zestaw źródeł śróddziennych) |
 
 Pakiet `utils/`:
 
 | plik | zawartość |
 |---|---|
-| `download_data.py` | pobieranie źródeł z MongoDB (PyXoog): SK, BPKD, PKD, PK5, CMB, RDN (ENTSO-E), fixing TGE, IDA, redoze. Pliki GridFS (BPKD, PK5, ENTSO-E) schodzą miesiąc po miesiącu i każdy miesiąc jest od razu redukowany (tylko potrzebne kolumny; z ~600 migawek scrapera na dobę zostają te, które zmieniły wartość — odpowiedź „ostatnia publikacja przed chwilą T" jest identyczna), inaczej surowe BPKD za 200 dni to 11,5 mln wierszy i 8,6 GB RAM. Retry na wyścig uploadu GridFS (plik bieżącej doby bywa w trakcie zapisu) |
+| `download_data.py` | pobieranie źródeł z MongoDB (PyXoog): SK, BPKD, PKD, PK5, CMB, RDN (ENTSO-E), fixing TGE, IDA, redoze. Opis źródła leży w `MONGO_SOURCES`, `read_config` zamienia go na konfigurację PyXoog. Każda ramka wychodzi stąd z `datetime_timezone` w strefie (konwersja raz, PyXoog `convert_datetime_timezone_datatype`), dalsze moduły już nie konwertują. Pliki GridFS (BPKD, PK5, ENTSO-E) schodzą miesiąc po miesiącu i każdy miesiąc jest od razu redukowany (tylko potrzebne kolumny; z ~600 migawek scrapera na dobę zostają te, które zmieniły wartość — odpowiedź „ostatnia publikacja przed chwilą T" jest identyczna), inaczej surowe BPKD za 200 dni to 11,5 mln wierszy i 8,6 GB RAM. Retry na wyścig uploadu GridFS (plik bieżącej doby bywa w trakcie zapisu) |
 | `data_processing.py` | budowa tabeli cech: filtr „co było wiadome o 20:00", obsługa zmiany czasu, łączenie źródeł, cechy kalendarzowe, etykiety liczone na moment decyzji, wybór zestawu cech (`feature_columns`) |
-| `model.py` | `make_model` (HGBR D-1) + `D1Model` (fit/predict, pamięta kolumny cech); modele trenują się w pamięci przy każdym `publish`, nic nie jest zapisywane na dysk |
+| `model.py` | `make_model` (HGBR D-1, stały seed); nazwy cech pamięta sam sklearn (`feature_names_in_`); modele trenują się w pamięci przy każdym `publish`, nic nie jest zapisywane na dysk |
 | `backtesting.py` | walk-forward D-1 na etykietach as-of (`walk_forward_backtest`), budowa wierszy treningowych, `build_honest_fold_records` (zwalidowana konfiguracja per typ dnia — wsad treningowy nowcastu) |
 | `inference.py` | produkcyjne D-1: `train_models` (model per typ dnia, okno `n_history` ostatnich dni tego typu), `forecast_day` (96 kwadransów z metadanymi decyzji) |
-| `nowcast.py` | tabela nowcastu (interwał × uruchomienie), korekta Ridge per bucket leadu, walk-forward korekty (każdy fold niesie też nieskorygowane `y_pred_d1`, więc baseline nie wymaga osobnego przebiegu), `nowcast_live` (jeden dzień, także nierozliczony — „dzisiaj") i `nowcast_board` (redukcja do 1 wiersza na interwał) |
+| `nowcast.py` | tabele as-of BPKD/PK5 (jeden budowniczy, klucz 15-minutowy albo godzinowy), tabela nowcastu (interwał × uruchomienie), korekta Ridge per bucket leadu, walk-forward korekty (każdy fold niesie też nieskorygowane `y_pred_d1`, więc baseline nie wymaga osobnego przebiegu), `nowcast_live` (jeden dzień, także nierozliczony — „dzisiaj") i `nowcast_board` (redukcja do 1 wiersza na interwał) |
 | `features.py` | store'y per doba w `data_cache/` (tabela PIT, as-of BPKD/PK5, `prognoza_d`, IDA, redoze): `refresh_stores` pobiera i przelicza wyłącznie doby brakujące albo młodsze niż `STORE_REFRESH_DAYS` (SK rozlicza się ~4 dni po dostawie), starsze są ostateczne i czytane z dysku; jedno pobranie zasila wszystkie store'y. `build_pit_table_cached` i `build_nowcast_inputs` tylko czytają. Okno historii dobierane z typu dnia |
 | `analysis.py` | przebieg badawczy: `run_nowcast_backtest` + raport MAE per lead (nowcast vs nasza D-1 vs PSE) i istotność dzień-do-dnia |
 | `production.py` | przebiegi produkcyjne: `nowcast_for_date` (live D-1 + korekta jednego dnia) i `build_publish_frame` (4 warianty D-1, korekta osobno per wariant, forward-only) |
