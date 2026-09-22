@@ -1,12 +1,11 @@
 import os
 
-from PyXoog.mongo_db import create_update_config_file_experimental
+from PyXoog.mongo_db import create_read_config_json, create_update_config_file_experimental
+from PyXoog.mongo_db.mongo_config import MongoReadJsonConfig
 
 TZ = "Europe/Warsaw"
 CACHE_DIR = os.path.join(os.path.dirname(__file__), "data_cache")
 
-# per-day parquet stores in CACHE_DIR; a run downloads and rebuilds only the days that are
-# missing or younger than STORE_REFRESH_DAYS (SK settles ~4 days after delivery), the rest is final
 STORE_REFRESH_DAYS = 7
 PIT_STORE_FILENAME = "pit_features.parquet"
 BPKD_ASOF_STORE_FILENAME = "bpkd_asof.parquet"
@@ -24,40 +23,50 @@ NOWCAST_VALUE_COLUMN_PREFIX = "nowcast_"
 D1_VALUE_COLUMNS = [f"{D1_VALUE_COLUMN_PREFIX}{n}" for n in PUBLISH_D1_N_HISTORY_VARIANTS]
 NOWCAST_VALUE_COLUMNS = [f"{NOWCAST_VALUE_COLUMN_PREFIX}{n}" for n in PUBLISH_D1_N_HISTORY_VARIANTS]
 
-# Mongo sources, turned into PyXoog read configs by utils.download_data.read_config:
-# a spec with collection_name + objects is a JSON collection (download_json),
-# a spec with file_name is a monthly GridFS parquet (download_file)
-MONGO_SOURCES = {
-    "sk": {
-        "database_name": "pse",
-        "collection_name": "PL_StanZakontraktowania_scraper",
-        "objects": ["sk"],
-    },
-    "bpkd": {"database_name": "pse", "file_name": "PL_bpkd_scraper_15min.parquet.gzip"},
-    "pkd": {"database_name": "pse", "collection_name": "PL_pkd_scraper", "objects": ["pkd"]},
-    "pk5": {"database_name": "pse", "file_name": "PL_pk5_scraper.parquet.gzip"},
-    "cmb": {
-        "database_name": "pse",
-        "collection_name": "PL_CenyMocyBilansujacych_scraper",
-        "objects": ["cmbp-tp"],
-    },
-    "entsoe": {"database_name": "entsoe", "file_name": "EU_DayAheadPrices_scraper.parquet.gzip"},
-    "fix1": {
-        "database_name": "bank_ochrony_srodowiska",
-        "collection_name": "PL_Fix1PriceVolume_scraper",
-        "objects": ["fix1"],
-    },
-    "ida": {
-        "database_name": "nordpool",
-        "collection_name": "EU_IntradayAuctionsPrices_scraper",
-        "objects": ["IDA1", "IDA2", "IDA3"],
-    },
-    "redoze": {
-        "database_name": "pse",
-        "collection_name": "PL_NierynkoweRedysponowanieOZE_scraper",
-        "objects": ["redoze"],
-    },
-}
+    # GridFS sources need a fresh read config per calendar month (PyXoog loads a whole monthly
+    # parquet file into memory), so only their (database, file) name is a constant here;
+    # utils.download_data builds the per-month config from it.
+
+BPKD_FILE = ("pse", "PL_bpkd_scraper_15min.parquet.gzip")
+PK5_FILE = ("pse", "PL_pk5_scraper.parquet.gzip")
+ENTSOE_FILE = ("entsoe", "EU_DayAheadPrices_scraper.parquet.gzip")
+
+
+def create_mongo_read_configs(start: str, end: str) -> dict[str, MongoReadJsonConfig]:
+    
+    mongo_read_config_sk = create_read_config_json(
+        start=start, end=end,
+        database_name="pse", collection_name="PL_StanZakontraktowania_scraper", objects=["sk"],
+    )
+    mongo_read_config_pkd = create_read_config_json(
+        start=start, end=end, database_name="pse", collection_name="PL_pkd_scraper", objects=["pkd"],
+    )
+    mongo_read_config_cmb = create_read_config_json(
+        start=start, end=end,
+        database_name="pse", collection_name="PL_CenyMocyBilansujacych_scraper", objects=["cmbp-tp"],
+    )
+    mongo_read_config_fix1 = create_read_config_json(
+        start=start, end=end,
+        database_name="bank_ochrony_srodowiska", collection_name="PL_Fix1PriceVolume_scraper",
+        objects=["fix1"],
+    )
+    mongo_read_config_ida = create_read_config_json(
+        start=start, end=end,
+        database_name="nordpool", collection_name="EU_IntradayAuctionsPrices_scraper", objects=["IDA2"],
+    )
+    mongo_read_config_redoze = create_read_config_json(
+        start=start, end=end,
+        database_name="pse", collection_name="PL_NierynkoweRedysponowanieOZE_scraper", objects=["redoze"],
+    )
+    return {
+        "sk": mongo_read_config_sk,
+        "pkd": mongo_read_config_pkd,
+        "cmb": mongo_read_config_cmb,
+        "fix1": mongo_read_config_fix1,
+        "ida": mongo_read_config_ida,
+        "redoze": mongo_read_config_redoze,
+    }
+
 
 mongo_update_config = create_update_config_file_experimental(
     database_name="xoog_operator",

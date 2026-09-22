@@ -29,13 +29,6 @@ FOLD_KEY_COLUMNS = ["day_type", "n_history", "model_version", "cutoff_hour"]
 
 
 def resolve_target_date(date_arg: str) -> str:
-    """Resolve "today"/"tomorrow" in TZ, since the CI runner works in UTC.
-
-    Calendar arithmetic on the naive date, not on the timestamp: adding 24h absolute
-    misses on the days of the time change.
-
-    :return: date as YYYY-MM-DD
-    """
     today = pd.Timestamp(pd.Timestamp.now(tz=TZ).date())
     if date_arg in ("today", "dzis", "dzisiaj"):
         return today.strftime("%Y-%m-%d")
@@ -50,13 +43,6 @@ def _history_window(target_date: str, dt_target: str, d1_n: dict, nowcast_n: dic
 
 
 def _with_live_fold(fold_records: pd.DataFrame, live_forecast: pd.DataFrame) -> pd.DataFrame:
-    """Inject the live D-1 forecast as a fold row.
-
-    The unsettled target day is filtered out of build_honest_fold_records, so the
-    correction would otherwise have no base for it.
-
-    :return: fold records including the target date
-    """
     live_fold = live_forecast.rename(columns={"y_pred_d1": "y_pred"})[
         ["date_cet", "interval_index", "y_pred"]
     ]
@@ -76,13 +62,6 @@ def nowcast_for_date(
     d1_n_history: int | dict | None = None,
     nowcast_n_history: int | dict | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """D-1 forecast of one day plus its live intraday correction, one n_history variant.
-
-    :param history_days: calendar window to download, None picks it from the day type
-    :param d1_n_history: override of the validated D-1 n_history (int or per day type)
-    :param nowcast_n_history: override of the correction training window
-    :return: D-1 forecast rows, live nowcast rows
-    """
     target_date = pd.Timestamp(target_date).strftime("%Y-%m-%d")
     d1_n = override_n_history(
         d1_n_history, {dt: cfg["n_history"] for dt, cfg in PER_DAY_TYPE.items()}
@@ -138,10 +117,6 @@ def _variant_forecasts(
     cutoff_hour: int,
     exec_ts: pd.Timestamp,
 ) -> dict[int, pd.DataFrame]:
-    """D-1 forecast of the target date for every published n_history variant.
-
-    :return: n_history -> forecast rows, a variant short of history is skipped
-    """
     forecasts: dict[int, pd.DataFrame] = {}
     for n_history in variants:
         override = {
@@ -171,14 +146,8 @@ def _cached_variant_folds(
     prognoza_d: pd.DataFrame,
     cutoff_hour: int = 20,
 ) -> pd.DataFrame:
-    """Settled D-1 folds of one variant, computing and caching only the missing dates.
-
-    :return: date_cet, interval_index, y_pred for every eligible date
-    """
     path = os.path.join(CACHE_DIR, D1_FOLDS_CACHE_FILENAME)
     cached = pd.read_parquet(path) if os.path.exists(path) else pd.DataFrame()
-    # caches written before the feature set became a constant carry an extra column
-    cached = cached.drop(columns=["feature_set"], errors="ignore")
     subset = (
         cached[
             (cached["day_type"] == day_type_name)
@@ -231,11 +200,6 @@ def _variant_nowcast_boards(
     cutoff_hour: int,
     exec_ts: pd.Timestamp,
 ) -> dict[int, pd.DataFrame]:
-    """Live nowcast board per D-1 variant, each corrected against its own folds.
-
-    :param exec_ts: "now" of the run, the board is cut at that timestamp
-    :return: n_history -> nowcast board, a variant without a live nowcast is skipped
-    """
     n_train = NOWCAST_TRAIN_N_HISTORY[dt_target]
     boards: dict[int, pd.DataFrame] = {}
     for n_history in sorted(variant_forecasts):
@@ -274,15 +238,6 @@ def build_publish_frame(
     cutoff_hour: int = 20,
     force_refresh_caches: bool = False,
 ) -> pd.DataFrame:
-    """Build the dense per-interval frame published to Mongo.
-
-    One row per interval with a forecast_d1_<n>/nowcast_<n> pair per variant. The nowcast
-    correction is only computed for the current day. Intervals that already started are
-    dropped, they stay frozen in the database.
-
-    :param target_date: YYYY-MM-DD, "today" or "tomorrow"
-    :return: frame ready for update_file_experimental, empty when there is nothing to send
-    """
     target_date = resolve_target_date(target_date)
     exec_ts = pd.Timestamp.now(tz=TZ)
     today = exec_ts.strftime("%Y-%m-%d")

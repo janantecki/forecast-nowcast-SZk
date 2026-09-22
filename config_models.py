@@ -79,7 +79,6 @@ SOURCE_PREFIXES = {
 
 @dataclass(frozen=True, eq=False)
 class NowcastInputs:
-    """Intraday sources feeding the nowcast correction, fetched once per run."""
 
     prognoza_d: pd.DataFrame
     bpkd_asof: pd.DataFrame

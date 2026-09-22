@@ -20,7 +20,7 @@ from config import (
 from config_models import INTRADAY_FORECAST_COL, NowcastInputs
 from utils import nowcast
 from utils.data_processing import create_pit_feature_table
-from utils.download_data import download_model_inputs, fetch_ida_auctions, fetch_redoze
+from utils.download_data import download_model_inputs, fetch_ida2, fetch_redoze
 
 # calendar days needed per one day of a given type; holidays thin out workdays
 CALENDAR_DAYS_PER_TYPE_DAY = {"workday": 1.6, "saturday": 7.2, "sunday": 7.2}
@@ -44,11 +44,6 @@ def _read_store(filename: str) -> pd.DataFrame:
 
 
 def _upsert_store(filename: str, fresh: pd.DataFrame, dates: list[str]) -> None:
-    """Replace the rows of `dates` in a per-day store with `fresh`.
-
-    :param fresh: rebuilt rows, all with date_cet in `dates`; an empty frame leaves the
-        store untouched
-    """
     if fresh.empty:
         return
     store = _read_store(filename)
@@ -61,10 +56,6 @@ def _upsert_store(filename: str, fresh: pd.DataFrame, dates: list[str]) -> None:
 
 
 def _dates_to_build(store: pd.DataFrame, wanted: list[str], force: bool) -> list[str]:
-    """Days of `wanted` that are missing from the store or still young enough to change.
-
-    :return: subset of wanted, in order
-    """
     if force or store.empty:
         return list(wanted)
     refresh_from = (
@@ -85,16 +76,6 @@ def refresh_stores(
     cutoff_hour: int = 20,
     force_refresh: bool = False,
 ) -> None:
-    """Bring the per-day stores up to date for [start, end].
-
-    Only the days missing from the PIT store or younger than STORE_REFRESH_DAYS are
-    downloaded and rebuilt (SK settles ~4 days after delivery, intraday sources close
-    with the day); older days are final and stay on disk. Every source is keyed by the
-    delivery date, so a day needs no data outside itself, and one download feeds the
-    PIT table, both as-of tables and prognoza_d.
-
-    :param force_refresh: rebuild every day of the window from source
-    """
     wanted = [date.strftime("%Y-%m-%d") for date in pd.date_range(start, end)]
     todo = _dates_to_build(_read_store(PIT_STORE_FILENAME), wanted, force_refresh)
     if not todo:
@@ -122,9 +103,7 @@ def refresh_stores(
     )
     _upsert_store(PROGNOZA_D_STORE_FILENAME, _only(_prognoza_d_from_sk(data.sk), todo), todo)
 
-    ida_raw = fetch_ida_auctions(dl_start, dl_end)
-    ida_fresh = nowcast.prepare_ida_table(ida_raw) if not ida_raw.empty else ida_raw
-    _upsert_store(IDA_STORE_FILENAME, _only(ida_fresh, todo), todo)
+    _upsert_store(IDA_STORE_FILENAME, _only(fetch_ida2(dl_start, dl_end), todo), todo)
     redoze_raw = fetch_redoze(dl_start, dl_end)
     redoze_fresh = _normalize_keys(redoze_raw) if not redoze_raw.empty else redoze_raw
     _upsert_store(REDOZE_STORE_FILENAME, _only(redoze_fresh, todo), todo)
@@ -136,12 +115,6 @@ def build_pit_table_cached(
     cutoff_hour: int = 20,
     force_refresh: bool = False,
 ) -> pd.DataFrame:
-    """Point-in-time feature table for [start, end], served from the per-day store.
-
-    :param cutoff_hour: D-1 decision hour the features are frozen at
-    :param force_refresh: rebuild every day of the window from source
-    :return: feature table keyed by date_cet + interval_index
-    """
     refresh_stores(start, end, cutoff_hour=cutoff_hour, force_refresh=force_refresh)
     store = _read_store(PIT_STORE_FILENAME)
     if store.empty:
@@ -151,12 +124,6 @@ def build_pit_table_cached(
 
 
 def build_nowcast_inputs(pit_table: pd.DataFrame) -> NowcastInputs:
-    """Intraday sources for the days of `pit_table`, read from the per-day stores.
-
-    The stores are kept current by build_pit_table_cached, nothing is downloaded here.
-
-    :return: NowcastInputs bundle
-    """
     dates = set(pit_table["date_cet"].astype(str))
 
     def part(filename: str) -> pd.DataFrame:
@@ -177,11 +144,6 @@ def assemble_nowcast_table(
     fold_records: pd.DataFrame,
     inputs: NowcastInputs,
 ) -> pd.DataFrame:
-    """Join the D-1 folds with the intraday sources into the nowcast training table.
-
-    :param fold_records: out-of-sample D-1 predictions (date_cet, interval_index, y_pred)
-    :return: nowcast table accepted by nowcast.nowcast_live / walk_forward_nowcast_backtest
-    """
     return nowcast.build_nowcast_table(
         pit_table,
         fold_records,
@@ -194,11 +156,6 @@ def assemble_nowcast_table(
 
 
 def override_n_history(override: int | dict | None, native: dict) -> dict:
-    """Apply a CLI/notebook override on top of the validated per-day-type n_history.
-
-    :param override: None (keep native), an int (same value for every type) or a partial dict
-    :return: n_history per day type
-    """
     if override is None:
         return dict(native)
     if isinstance(override, dict):
@@ -212,11 +169,5 @@ def auto_history_days(
     nowcast_n: dict,
     buffer_days: int = 10,
 ) -> int:
-    """Calendar window wide enough to hold the D-1 and the correction training history.
-
-    :param d1_n: n_history per day type used by the D-1 models
-    :param nowcast_n: n_history per day type used by the correction
-    :return: number of calendar days to download before the target date
-    """
     needed = d1_n[day_type_name] + nowcast_n[day_type_name]
     return int(math.ceil(needed * CALENDAR_DAYS_PER_TYPE_DAY[day_type_name])) + buffer_days

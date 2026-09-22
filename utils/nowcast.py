@@ -2,13 +2,11 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-from scipy import stats
 from sklearn.linear_model import Ridge
 from sklearn.model_selection import GroupKFold
 
 from config import TZ
 from config_models import (
-    BASE_FORECAST_COL,
     BPKD_FEATURE_COLS,
     BPKD_RENAME,
     PK5_FEATURE_COLS,
@@ -24,17 +22,15 @@ from ml_config import (
     NOWCAST_RIDGE_ALPHAS,
     NOWCAST_SOFAR_K,
 )
-from utils.backtesting import select_rolling_instances
 from utils.data_processing import absolute_hour, build_cutoff_map, build_training_target_asof
 
 KEYS = ["date_cet", "interval_index"]
-IDA_COLS = ["ida2_price", "ida3_price", "ida3_minus_ida2"]
+IDA_COLS = ["ida2_price"]
 RDN_EUR_COL = "rdn__dayahead_price[EUR/MWh]"
 MIN_TRAIN_ROWS_PER_BUCKET = 30
 
 
 def _lead_bucket_index(lead_min: np.ndarray) -> np.ndarray:
-    """Index of the lead bucket (upper bounds NOWCAST_LEAD_BUCKETS) of every lead."""
     return np.searchsorted(NOWCAST_LEAD_BUCKETS, lead_min, side="right")
 
 
@@ -44,10 +40,6 @@ def _select_alpha_grouped(
     groups: np.ndarray,
     alphas: tuple[float, ...] = NOWCAST_RIDGE_ALPHAS,
 ) -> float:
-    """Ridge alpha with the lowest grouped cross-validation MSE, groups are delivery dates.
-
-    :return: alpha, the middle of the grid when there are fewer than 3 groups
-    """
     unique_groups = np.unique(groups)
     fallback = alphas[len(alphas) // 2]
     if len(unique_groups) < 3:
@@ -71,14 +63,6 @@ def _ridge_correction(
     resid: pd.Series,
     feats: list[str],
 ) -> np.ndarray:
-    """Corrected D-1 forecast of test: y_pred_d1 + a Ridge fit of the training residuals per lead bucket.
-
-    Features are scaled by their training std, the correction is clipped at the
-    NOWCAST_RESID_CAP_Q quantile of |residual| and forced to 0 where no prognoza_d is published yet.
-
-    :param resid: training residuals aligned with train
-    :return: y_pred_nowcast per test row
-    """
     feats = [column for column in feats if column in train.columns and column in test.columns]
     resid = np.asarray(resid, dtype=float)
     y_pred = test["y_pred_d1"].to_numpy(dtype=float).copy()
@@ -112,10 +96,6 @@ def _ridge_correction(
 
 
 def _run_timestamps_for_dates(dates, tz: str = TZ) -> pd.DataFrame:
-    """The 96 nowcast run timestamps (every 15 minutes from 00:00 local) of every date.
-
-    :return: date_cet, run_step (0..95), run_ts (tz-aware, NaT on a non-existent local time)
-    """
     unique_dates = sorted(set(dates))
     grid = pd.MultiIndex.from_product(
         [unique_dates, range(96)], names=["date_cet", "run_step"]
@@ -134,15 +114,6 @@ def _asof_table(
     cutoff_hour: int,
     tz: str,
 ) -> pd.DataFrame:
-    """Latest publication of every source value for each (interval, nowcast run).
-
-    One query per interval and run step (asof_step 0..95) plus one sentinel query per interval at
-    the D-1 cutoff (asof_step -1), the snapshot the intraday deltas are measured against.
-
-    :param key: column joining a source row with a grid interval: datetime_timezone for
-        15-minute sources, _abs_hour for hourly ones
-    :return: date_cet, interval_index, asof_step + renamed value columns
-    """
     tz_ns = f"datetime64[ns, {tz}]"
     value_cols = [column for column in value_cols if column in df_source.columns]
 
@@ -191,7 +162,6 @@ def _asof_table(
 def build_bpkd_asof_table(
     df_bpkd: pd.DataFrame, pit_grid: pd.DataFrame, cutoff_hour: int = 20, tz: str = TZ
 ) -> pd.DataFrame:
-    """As-of BPKD values per (interval, run), see _asof_table."""
     return _asof_table(
         df_bpkd, pit_grid, BPKD_FEATURE_COLS, BPKD_RENAME, "datetime_timezone", cutoff_hour, tz
     )
@@ -200,54 +170,19 @@ def build_bpkd_asof_table(
 def build_pk5_asof_table(
     df_pk5: pd.DataFrame, pit_grid: pd.DataFrame, cutoff_hour: int = 20, tz: str = TZ
 ) -> pd.DataFrame:
-    """As-of PK5 values per (interval, run), hourly source broadcast to the 15-minute grid."""
     return _asof_table(df_pk5, pit_grid, PK5_FEATURE_COLS, PK5_RENAME, "_abs_hour", cutoff_hour, tz)
 
 
 def _sofar_features(day_df: pd.DataFrame, run_ts: pd.Timestamp) -> dict[str, float]:
-    """Error-so-far features from the last NOWCAST_SOFAR_K prognoza_d values published before run_ts.
-
-    :return: n_published, gap_d1_last/mean (vs PSE D-1), gap_own_last/mean (vs our D-1)
-    """
     interval_end = day_df["datetime_timezone"] + pd.Timedelta(minutes=15)
     published_mask = interval_end + pd.Timedelta(minutes=PROGNOZA_D_PUB_LAG_MIN) <= run_ts
     published = day_df[published_mask]
     published = published[published["prognoza_d"].notna()].sort_values("interval_index")
     if published.empty:
-        return {"n_published": 0, "gap_d1_last": np.nan, "gap_d1_mean": np.nan,
-                "gap_own_last": np.nan, "gap_own_mean": np.nan}
+        return {"gap_own_last": np.nan, "gap_own_mean": np.nan}
     tail = published.tail(NOWCAST_SOFAR_K)
-    gap_d1 = tail["prognoza_d"] - tail[BASE_FORECAST_COL]
     gap_own = tail["prognoza_d"] - tail["y_pred_d1"]
-    return {"n_published": len(published),
-            "gap_d1_last": gap_d1.iloc[-1], "gap_d1_mean": gap_d1.mean(),
-            "gap_own_last": gap_own.iloc[-1], "gap_own_mean": gap_own.mean()}
-
-
-def prepare_ida_table(df_ida: pd.DataFrame, tz: str = TZ) -> pd.DataFrame:
-    """IDA2/IDA3 prices per interval plus the timestamp the auctions of the day were fetched.
-
-    :return: date_cet, interval_index, ida2_price, ida3_price, ida3_minus_ida2, ida_exec_ts
-    """
-    d = df_ida[df_ida["auction"].isin(["IDA2", "IDA3"])].copy()
-    d["date_cet"] = d["date_cet"].astype(str)
-    d["interval_index"] = d["interval_index"].astype(int)
-    # mixed formats in the source: some timestamps carry fractional seconds, some do not
-    d["exec_datetime_cet"] = pd.to_datetime(
-        d["exec_datetime_cet"], utc=True, format="ISO8601"
-    ).dt.tz_convert(tz)
-
-    pivot = d.pivot_table(
-        index=KEYS, columns="auction", values="price[EUR]", aggfunc="first"
-    ).reset_index()
-    pivot = pivot.rename(columns={"IDA2": "ida2_price", "IDA3": "ida3_price"})
-    for column in ("ida2_price", "ida3_price"):
-        if column not in pivot.columns:
-            pivot[column] = np.nan
-    pivot["ida3_minus_ida2"] = pivot["ida3_price"] - pivot["ida2_price"]
-
-    exec_ts = d.groupby("date_cet")["exec_datetime_cet"].first().rename("ida_exec_ts")
-    return pivot.merge(exec_ts, on="date_cet", how="left")
+    return {"gap_own_last": gap_own.iloc[-1], "gap_own_mean": gap_own.mean()}
 
 
 def _attach_asof_deltas(
@@ -256,11 +191,6 @@ def _attach_asof_deltas(
     renamed_cols: list[str],
     prefix: str,
 ) -> pd.DataFrame:
-    """Join the per-run as-of values and their D-1 cutoff snapshot, add <prefix>_delta_<name> columns.
-
-    :param renamed_cols: value columns of asof_table, all starting with "<prefix>_"
-    :return: rows + as-of values, their _d1snap twins and the deltas
-    """
     per_run = asof_table[asof_table["asof_step"] >= 0].rename(columns={"asof_step": "run_step"})
     rows = rows.merge(per_run, on=KEYS + ["run_step"], how="left")
     snapshot = asof_table[asof_table["asof_step"] == -1].drop(columns=["asof_step"])
@@ -280,11 +210,6 @@ def build_nowcast_table(
     pk5_asof: pd.DataFrame,
     redoze_table: pd.DataFrame,
 ) -> pd.DataFrame:
-    """Nowcast table: one row per (delivery interval, 15-minute run) with the signals known at that run.
-
-    :param fold_records: out-of-sample D-1 predictions (date_cet, interval_index, y_pred), unique per interval
-    :return: PIT rows x runs with lead_min, so-far gap features, IDA prices, as-of BPKD/PK5 values and deltas
-    """
     best = fold_records[KEYS + ["y_pred"]].rename(columns={"y_pred": "y_pred_d1"})
     best["interval_index"] = best["interval_index"].astype(int)
     assert not best.duplicated(KEYS).any(), (
@@ -340,50 +265,9 @@ def _training_residuals(
     prognoza_d_table: pd.DataFrame,
     decision_ts: pd.Timestamp,
 ) -> tuple[pd.DataFrame, pd.Series]:
-    """Training rows with a label known at decision_ts and their residual against y_pred_d1.
-
-    :return: usable train rows, residuals aligned with them
-    """
-    y_label = build_training_target_asof(
-        train, prognoza_d_table, decision_ts=decision_ts, historical=True
-    )
+    y_label = build_training_target_asof(train, prognoza_d_table, decision_ts=decision_ts)
     ok = y_label.notna() & train["y_pred_d1"].notna()
     return train[ok], (y_label - train["y_pred_d1"])[ok]
-
-
-def walk_forward_nowcast_backtest(
-    nowcast_table: pd.DataFrame,
-    day_type_name: str,
-    n_history: int,
-    prognoza_d_table: pd.DataFrame,
-) -> pd.DataFrame:
-    """Out-of-sample nowcast of every settled day of one type, trained on the n_history days before it.
-
-    :return: fold rows with y_pred_nowcast next to y_pred_d1, the PSE D-1 and the target
-    """
-    dates = sorted(nowcast_table.loc[
-        (nowcast_table["day_type"] == day_type_name) & nowcast_table[TARGET_COL].notna(), "date_cet"
-    ].unique())
-    records = []
-    for i, target_date in enumerate(dates):
-        train_dates = select_rolling_instances(dates[:i], target_date, n_history)
-        if train_dates is None:
-            continue
-        train = nowcast_table[nowcast_table["date_cet"].isin(train_dates)]
-        test = nowcast_table[nowcast_table["date_cet"] == target_date]
-
-        # one decision moment per day: its start, 00:00 local
-        train, resid = _training_residuals(train, prognoza_d_table, pd.Timestamp(target_date, tz=TZ))
-        if train.empty:
-            continue
-
-        fold = test[KEYS + ["run_step", "lead_min", "gap_own_mean", "gap_own_last",
-                            TARGET_COL, BASE_FORECAST_COL, "y_pred_d1"]].copy()
-        fold["y_pred_nowcast"] = _ridge_correction(train, test, resid, NOWCAST_FEATURES_RIDGE)
-        fold["day_type"] = day_type_name
-        fold["n_history"] = n_history
-        records.append(fold)
-    return pd.concat(records, ignore_index=True) if records else pd.DataFrame()
 
 
 def nowcast_live(
@@ -393,11 +277,6 @@ def nowcast_live(
     n_history: int,
     prognoza_d_table: pd.DataFrame,
 ) -> pd.DataFrame:
-    """Live correction of one day, Ridge trained on the last n_history settled days of the same type.
-
-    :raises RuntimeError: no settled history, no rows for the day, or no usable training label
-    :return: nowcast rows of target_date with y_pred_nowcast
-    """
     td = pd.Timestamp(target_date).strftime("%Y-%m-%d")
     settled = sorted(nowcast_table.loc[
         (nowcast_table["day_type"] == day_type_name)
@@ -428,12 +307,6 @@ def nowcast_board(
     now_ts: pd.Timestamp | None = None,
     tz: str = TZ,
 ) -> pd.DataFrame:
-    """One row per interval: the latest run before now_ts, or the shortest lead when now_ts is None.
-
-    Intervals without a run before now_ts fall back to their shortest-lead row.
-
-    :return: live_rows reduced to one row per interval_index, sorted
-    """
     d = live_rows.copy()
     d["run_ts"] = d["datetime_timezone"] - pd.to_timedelta(d["lead_min"], unit="m")
     if now_ts is None:
@@ -455,54 +328,3 @@ def nowcast_board(
         )
         picked = pd.concat([picked, fallback], ignore_index=True)
     return picked.sort_values("interval_index").reset_index(drop=True)
-
-
-def nowcast_metrics_by_lead(
-    nowcast_folds: pd.DataFrame,
-    buckets: tuple[int, ...] = NOWCAST_LEAD_BUCKETS,
-) -> pd.DataFrame:
-    """MAE of the nowcast, our D-1 and the PSE D-1 per lead bucket.
-
-    :return: lead_bucket, mae_nowcast, mae_own_d1, mae_pse_d1, n
-    """
-    d = nowcast_folds.dropna(subset=[TARGET_COL])
-    lo = 0
-    out = []
-    for hi in buckets:
-        b = d[(d["lead_min"] >= lo) & (d["lead_min"] < hi)]
-        if len(b):
-            out.append({
-                "lead_bucket": f"{lo}-{hi} min",
-                "mae_nowcast": np.mean(np.abs(b["y_pred_nowcast"] - b[TARGET_COL])),
-                "mae_own_d1": np.mean(np.abs(b["y_pred_d1"] - b[TARGET_COL])),
-                "mae_pse_d1": np.mean(np.abs(b[BASE_FORECAST_COL] - b[TARGET_COL])),
-                "n": len(b),
-            })
-        lo = hi
-    return pd.DataFrame(out)
-
-
-def nowcast_day_to_day_significance(nowcast_folds: pd.DataFrame) -> dict[str, float]:
-    """Paired t-test of the per-day MAE difference nowcast minus own D-1 (negative = nowcast better).
-
-    :return: n_days, mean_delta_mae, paired_t, paired_p
-    """
-    d = nowcast_folds.dropna(subset=[TARGET_COL])
-    if d.empty:
-        return {"n_days": 0, "mean_delta_mae": np.nan, "paired_t": np.nan, "paired_p": np.nan}
-
-    by_day = d.groupby("date_cet").apply(
-        lambda day: np.mean(np.abs(day["y_pred_nowcast"] - day[TARGET_COL]))
-        - np.mean(np.abs(day["y_pred_d1"] - day[TARGET_COL])),
-        include_groups=False,
-    )
-    if len(by_day) > 1 and by_day.std() > 0:
-        t_statistic, p_value = stats.ttest_1samp(by_day, 0)
-    else:
-        t_statistic, p_value = np.nan, np.nan
-    return {
-        "n_days": len(by_day),
-        "mean_delta_mae": float(by_day.mean()),
-        "paired_t": float(t_statistic) if pd.notna(t_statistic) else np.nan,
-        "paired_p": float(p_value) if pd.notna(p_value) else np.nan,
-    }

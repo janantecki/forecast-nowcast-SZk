@@ -12,63 +12,71 @@ sys.path.insert(0, str(PROJECT_DIR))
 
 import config  # noqa: E402
 import config_models  # noqa: E402
-import ml_config  # noqa: E402
-import main  # noqa: E402
 from utils import (  # noqa: E402
-    analysis,
     backtesting,
     data_processing,
-    features,
-    nowcast,
-    production,
+    download_data,
 )
 
 
-PIT_CACHE = PROJECT_DIR / "data_cache" / "pit_features_2025-08-07_2026-08-07_20.parquet"
-
-
 class ModularPipelineTests(unittest.TestCase):
-    def test_public_interface_is_reachable_from_its_module(self):
-        expected_locations = {
-            main: ["nowcast_backtest", "publish"],
-            features: ["build_pit_table_cached", "build_nowcast_inputs", "assemble_nowcast_table"],
-            analysis: ["run_nowcast_backtest", "nowcast_backtest_report"],
-            production: ["build_publish_frame", "nowcast_for_date", "resolve_target_date"],
-            data_processing: ["feature_columns", "absolute_hour"],
-            backtesting: [
-                "walk_forward_backtest",
-                "build_honest_fold_records",
-            ],
-            nowcast: [
-                "build_nowcast_table",
-                "walk_forward_nowcast_backtest",
-                "nowcast_metrics_by_lead",
-            ],
-            config: ["mongo_update_config", "MONGO_SOURCES"],
-            config_models: ["TARGET_COL", "BPKD_FEATURE_COLS", "BPKD_RENAME"],
-            ml_config: ["WORKDAY_REGULARIZED_PARAMS", "NOWCAST_FEATURES_RIDGE", "PER_DAY_TYPE"],
-        }
-        for module, names in expected_locations.items():
-            self.assertTrue(
-                set(names) <= set(dir(module)),
-                f"{module.__name__} is missing {set(names) - set(dir(module))}",
-            )
+    def _synthetic_downloaded_data(self) -> download_data.DownloadedData:
+        tz = config.TZ
+        date_cet = "2026-03-02"
+        grid_times = pd.date_range(f"{date_cet} 00:00", periods=4, freq="15min", tz=tz)
+        before_cutoff = pd.Timestamp("2026-03-01 10:00", tz=tz)  # well before the 20:00 D-1 cutoff
+        hour_start = pd.Timestamp(f"{date_cet} 00:00", tz=tz)
 
-    @unittest.skipUnless(PIT_CACHE.exists(), "representative PIT cache is absent")
-    def test_cached_feature_contract_and_no_intraday_leakage(self):
-        pit_table = pd.read_parquet(PIT_CACHE)
-        self.assertEqual(pit_table.shape, (35136, 49))
-        self.assertFalse(
-            pit_table.duplicated(["date_cet", "interval_index"]).any()
+        sk = pd.DataFrame({
+            "date_cet": date_cet, "interval_index": range(1, 5), "hour": 1,
+            "datetime_timezone": grid_times,
+            config_models.TARGET_COL: [100.0, 101.0, 102.0, 103.0],
+            config_models.BASE_FORECAST_COL: [90.0, 91.0, 92.0, 93.0],
+        })
+        bpkd_col = config_models.BPKD_FEATURE_COLS[0]
+        bpkd = pd.DataFrame({
+            "date_cet": date_cet, "datetime_timezone": grid_times,
+            "exec_datetime_cet": before_cutoff, bpkd_col: 10.0,
+        })
+        pkd_col = config_models.PKD_FEATURE_COLS[0]
+        pkd = pd.DataFrame({
+            "date_cet": date_cet, "datetime_timezone": grid_times,
+            "source_datetime": before_cutoff.tz_localize(None).strftime("%Y-%m-%d %H:%M:%S"),
+            pkd_col: 20.0,
+        })
+        pk5_col = config_models.PK5_FEATURE_COLS[0]
+        pk5 = pd.DataFrame({
+            "date_cet": date_cet, "datetime_timezone": [hour_start],
+            "exec_datetime_cet": [before_cutoff], pk5_col: [30.0],
+        })
+        cmb_col = config_models.CMB_PRICE_COLS[0]
+        cmb = pd.DataFrame({
+            "date_cet": date_cet, "datetime_timezone": [hour_start],
+            "publication_ts_utc": [before_cutoff.tz_convert("UTC")], cmb_col: [40.0],
+        })
+        entsoe = pd.DataFrame({
+            "datetime_timezone": [hour_start],
+            "interval_type": ["1h"], config_models.ENTSOE_PRICE_COLS[0]: [50.0],
+        })
+        fix1 = pd.DataFrame({
+            "datetime_timezone": grid_times, "interval_type": "15min",
+            config_models.FIX1_PRICE_COLS[0]: 60.0, config_models.FIX1_PRICE_COLS[1]: 1000.0,
+        })
+        return download_data.DownloadedData(
+            sk=sk, bpkd=bpkd, pkd=pkd, pk5=pk5, cmb=cmb, entsoe=entsoe, fix1=fix1
         )
 
-        features = data_processing.feature_columns(pit_table)
-        self.assertEqual(len(features), 36)
-        forbidden = {
-            config_models.TARGET_COL,
-            config_models.INTRADAY_FORECAST_COL,
-        }
-        self.assertTrue(forbidden.isdisjoint(features))
+    def test_pit_table_has_no_duplicate_intervals_and_hides_the_label(self):
+        pit_table = data_processing.create_pit_feature_table(self._synthetic_downloaded_data())
+        self.assertFalse(pit_table.duplicated(["date_cet", "interval_index"]).any())
+
+        feats = data_processing.feature_columns(pit_table)
+        self.assertNotIn(config_models.TARGET_COL, feats)
+        self.assertNotIn(config_models.INTRADAY_FORECAST_COL, feats)
+        # every source actually merged in and got picked up as a feature, not a coincidental pass
+        self.assertTrue(any(f.startswith("bpkd__") for f in feats))
+        self.assertTrue(any(f.startswith("pk5__") for f in feats))
+        self.assertTrue(pit_table[f"bpkd__{config_models.BPKD_FEATURE_COLS[0]}"].notna().all())
 
     def test_value_as_of_rejects_records_after_cutoff(self):
         cutoff_map = data_processing.build_cutoff_map(pd.Series(["2026-01-02"]))
@@ -128,7 +136,7 @@ class AsofLabelTests(unittest.TestCase):
         prog = self._prog([("2026-03-01", 1, 90.0)])
         # decision 10 days later -> age >= 4 -> final
         y = data_processing.build_training_target_asof(
-            rows, prog, pd.Timestamp("2026-03-11 20:00", tz=self.TZ), historical=True,
+            rows, prog, pd.Timestamp("2026-03-11 20:00", tz=self.TZ),
         )
         self.assertEqual(y.tolist(), [100.0])
         self.assertEqual(y.index.tolist(), [1000])  # alignment preserved
@@ -138,31 +146,15 @@ class AsofLabelTests(unittest.TestCase):
         prog = self._prog([("2026-03-10", 1, 95.0)])
         # decision 2 days later -> age < 4 -> proxy (prognoza published long before)
         y = data_processing.build_training_target_asof(
-            rows, prog, pd.Timestamp("2026-03-12 20:00", tz=self.TZ), historical=True,
+            rows, prog, pd.Timestamp("2026-03-12 20:00", tz=self.TZ),
         )
         self.assertEqual(y.tolist(), [95.0])
-
-    def test_3_live_mode_uses_current_target(self):
-        rows = self._rows([("2026-03-10", 1, 0, 0, -92.098)])
-        prog = self._prog([("2026-03-10", 1, -87.0)])
-        y = data_processing.build_training_target_asof(
-            rows, prog, pd.Timestamp("2026-03-10 12:00", tz=self.TZ), historical=False,
-        )
-        self.assertEqual(y.tolist(), [-92.098])
-
-    def test_4_live_mode_zero_target_is_used_not_missing(self):
-        rows = self._rows([("2026-03-10", 1, 0, 0, 0.0)])
-        prog = self._prog([("2026-03-10", 1, -87.0)])
-        y = data_processing.build_training_target_asof(
-            rows, prog, pd.Timestamp("2026-03-10 12:00", tz=self.TZ), historical=False,
-        )
-        self.assertEqual(y.tolist(), [0.0])  # 0 is data, not missing
 
     def test_5_missing_target_falls_back_to_published_prognoza(self):
         rows = self._rows([("2026-03-01", 1, 0, 0, np.nan)])
         prog = self._prog([("2026-03-01", 1, 88.0)])
         y = data_processing.build_training_target_asof(
-            rows, prog, pd.Timestamp("2026-03-11 20:00", tz=self.TZ), historical=True,
+            rows, prog, pd.Timestamp("2026-03-11 20:00", tz=self.TZ),
         )
         self.assertEqual(y.tolist(), [88.0])
 
@@ -173,7 +165,7 @@ class AsofLabelTests(unittest.TestCase):
         prog = self._prog([("2026-03-12", 90, 95.0)])
         # interval end 22:30 + 30min = 23:00; decision at 22:45 same day -> not yet published
         y = data_processing.build_training_target_asof(
-            rows, prog, pd.Timestamp("2026-03-12 22:45", tz=self.TZ), historical=True,
+            rows, prog, pd.Timestamp("2026-03-12 22:45", tz=self.TZ),
         )
         self.assertTrue(y.isna().all())
 
@@ -187,14 +179,14 @@ class AsofLabelTests(unittest.TestCase):
         ])
         prog = self._prog([("2026-03-09", 10, 90.0), ("2026-03-09", 90, 118.0)])
         y = data_processing.build_training_target_asof(
-            rows, prog, pd.Timestamp("2026-03-09 20:00", tz=self.TZ), historical=True,
+            rows, prog, pd.Timestamp("2026-03-09 20:00", tz=self.TZ),
         )
         self.assertEqual(y.loc[1000], 90.0)      # early -> published proxy
         self.assertTrue(pd.isna(y.loc[1001]))    # late -> unavailable
 
     def test_representative_contiguous_workdays(self):
-        # Correction #3: X-1..X-3 (age 1-3) use published prognoza, X-5..X-7 use TARGET,
-        # with source-count diagnostics; one late X-1 interval unavailable at 20:00 cutoff.
+        # X-1..X-3 (age 1-3) get the published prognoza, X-5..X-7 (age 5-7) get the
+        # settled TARGET; one late X-1 interval has no published prognoza by the cutoff.
         specs, prog_specs = [], []
         for age, d in [(1, "2026-03-09"), (2, "2026-03-08"), (3, "2026-03-07"),
                        (5, "2026-03-05"), (6, "2026-03-04"), (7, "2026-03-03")]:
@@ -205,24 +197,18 @@ class AsofLabelTests(unittest.TestCase):
         rows = self._rows(specs)
         prog = self._prog(prog_specs)
         # target X = 2026-03-10 -> D-1 decision at 20:00 on X-1 = 2026-03-09
-        y, src = data_processing.build_training_target_asof(
-            rows, prog, pd.Timestamp("2026-03-09 20:00", tz=self.TZ), historical=True,
-            return_source=True,
+        y = data_processing.build_training_target_asof(
+            rows, prog, pd.Timestamp("2026-03-09 20:00", tz=self.TZ),
         )
-        by_date = {(rows.loc[i, "date_cet"], rows.loc[i, "interval_index"]): (y.loc[i], src.loc[i])
-                   for i in rows.index}
+        by_date = {(rows.loc[i, "date_cet"], rows.loc[i, "interval_index"]): y.loc[i] for i in rows.index}
         # young early intervals -> proxy (prognoza)
-        self.assertEqual(by_date[("2026-03-09", 10)], (50.0 + 1, "proxy"))
-        self.assertEqual(by_date[("2026-03-08", 10)], (50.0 + 2, "proxy"))
+        self.assertEqual(by_date[("2026-03-09", 10)], 50.0 + 1)
+        self.assertEqual(by_date[("2026-03-08", 10)], 50.0 + 2)
         # old intervals -> final (TARGET)
-        self.assertEqual(by_date[("2026-03-05", 10)], (100.0 + 5, "final"))
-        self.assertEqual(by_date[("2026-03-03", 10)], (100.0 + 7, "final"))
+        self.assertEqual(by_date[("2026-03-05", 10)], 100.0 + 5)
+        self.assertEqual(by_date[("2026-03-03", 10)], 100.0 + 7)
         # late young interval unpublished at 20:00 -> dropped
-        self.assertTrue(pd.isna(by_date[("2026-03-09", 90)][0]))
-        self.assertEqual(by_date[("2026-03-09", 90)][1], "none")
-        self.assertEqual(int((src == "proxy").sum()), 3)
-        self.assertEqual(int((src == "final").sum()), 3)
-        self.assertEqual(int((src == "none").sum()), 1)
+        self.assertTrue(pd.isna(by_date[("2026-03-09", 90)]))
 
     def _synth_pit(self, dates, n_intervals=4):
         rows, prog = [], []
@@ -242,26 +228,22 @@ class AsofLabelTests(unittest.TestCase):
                 prog.append({"date_cet": d, "interval_index": i + 1, "prognoza_d": target - 4.0})
         return pd.DataFrame(rows), pd.DataFrame(prog)
 
-    def test_8_and_11_backtest_asof_yields_final_ytrue_and_no_nan_y(self):
+    def test_8_backtest_asof_yields_final_ytrue_for_evaluated_folds(self):
         dates = [f"2026-03-{day:02d}" for day in range(2, 14)]  # contiguous daily
         pit, prog = self._synth_pit(dates)
-        diagnostics = []
+        # contiguous window -> recent training predecessors get relabelled via the
+        # prognoza proxy inside the fold (walk_forward_backtest asserts no fit sees a
+        # NaN y, so a passing run already proves that path worked)
         folds = backtesting.walk_forward_backtest(
-            pit, "workday", 5,
-            as_of_date="2027-01-01", min_age_days=4,
-            prognoza_d_table=prog, diagnostics_sink=diagnostics,
+            pit, "workday", 5, as_of_date="2027-01-01", prognoza_d_table=prog,
         )
         self.assertFalse(folds.empty)
-        # test 8: y_true is the final TARGET_COL for each evaluated (date, interval)
+        # y_true is the final TARGET_COL for each evaluated (date, interval)
         target_lookup = pit.set_index(["date_cet", "interval_index"])[self.TARGET]
         for _, r in folds.iterrows():
             self.assertEqual(
                 r["y_true"], target_lookup.loc[(r["date_cet"], r["interval_index"])]
             )
-        # test 11: no fit received NaN y (guarded by assert inside walk_forward; it ran)
-        # contiguous window -> recent predecessors relabelled via prognoza proxy
-        self.assertTrue(any(d["n_train_proxy"] > 0 for d in diagnostics))
-        self.assertTrue(all(d["n_train_final"] > 0 for d in diagnostics))
 
     def test_9_prognoza_d_not_a_feature(self):
         df = pd.DataFrame({

@@ -13,12 +13,6 @@ from config import (
 
 
 def build_d1_publish_rows(variant_forecasts: dict[int, pd.DataFrame]) -> pd.DataFrame:
-    """Merge per-training-window D-1 forecasts into one wide row per interval.
-
-    :param variant_forecasts: mapping n_history -> forecast_day frame; a variant without
-        enough history may be absent (its column stays NaN)
-    :return: wide frame with forecast_d1_<n> columns
-    """
     if not variant_forecasts:
         raise ValueError("no D-1 forecast to publish (no variant had enough history)")
     base_keys = ["date_cet", "interval_index"]
@@ -39,14 +33,6 @@ def attach_nowcast(
     d1_rows: pd.DataFrame,
     boards: dict[int, pd.DataFrame] | None,
 ) -> pd.DataFrame:
-    """Add nowcast_<n> = forecast_d1_<n> + the variant's own correction.
-
-    :param d1_rows: wide D-1 rows from build_d1_publish_rows
-    :param boards: mapping n_history -> nowcast_board frame (carries y_pred_d1 of its own
-        base and y_pred_nowcast); a variant without a board gets zero correction, shared
-        metadata (lead_min) comes from the first available board
-    :return: d1_rows extended with nowcast_<n> and lead_min columns
-    """
     out = d1_rows.copy()
     out["interval_index"] = out["interval_index"].astype(int)
     boards = boards or {}
@@ -78,12 +64,6 @@ def attach_nowcast(
 
 
 def add_required_columns_for_db(df: pd.DataFrame, exec_ts: pd.Timestamp) -> pd.DataFrame:
-    """Add columns required by PyXoog update_file and Power BI, set dtypes, order columns.
-
-    :param df: frame from attach_nowcast
-    :param exec_ts: shared tz-aware timestamp of the publish run
-    :return: frame limited to mongo_update_config.columns_to_document
-    """
     df = df.copy()
     df["date_cet"] = df["date_cet"].astype(str)
     df["interval_type"] = "15min"
@@ -108,11 +88,6 @@ def add_required_columns_for_db(df: pd.DataFrame, exec_ts: pd.Timestamp) -> pd.D
 
 
 def summarize(df: pd.DataFrame) -> str:
-    """Build a one-line run summary for logs.
-
-    :param df: final publish frame
-    :return: row count, non-null counts, corrected-interval counts and date range
-    """
     filled = {c: int(df[c].notna().sum()) for c in D1_VALUE_COLUMNS + NOWCAST_VALUE_COLUMNS}
     corrected = {
         nowcast_column: int(((df[nowcast_column] - df[d1_column]).fillna(0.0) != 0.0).sum())

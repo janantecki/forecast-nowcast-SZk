@@ -13,3 +13,7 @@ venv/
 
 # dane robocze i artefakty (odtwarzalne)
 data_cache/
+
+# notatnik live-view i jego zaleznosci -- lokalne, nigdy nie w gicie
+SZk.ipynb
+requirements-dev.txt

@@ -34,21 +34,17 @@ CALENDAR_FEATURE_COLS = [
 
 NOWCAST_TRAIN_N_HISTORY = {"workday": 30, "saturday": 15, "sunday": 15}
 
-# how many recently published intervals feed the "error so far today" features
 NOWCAST_SOFAR_K = 8
 
 NOWCAST_LEAD_BUCKETS = (30, 60, 180, 360, 1440)
 
 NOWCAST_RIDGE_ALPHAS = (1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0)
 
-# training residuals are clipped at this quantile of |resid| before the Ridge fit
 NOWCAST_RESID_CAP_Q = 0.99
 
-# intraday change of a source against its D-1 cutoff snapshot (built in nowcast.build_nowcast_table)
 BPKD_DELTA_FEATURES = [f"bpkd_delta_{c.removeprefix('bpkd_')}" for c in BPKD_RENAME.values()]
 PK5_DELTA_FEATURES = [f"pk5_delta_{c.removeprefix('pk5_')}" for c in PK5_RENAME.values()]
 
-# production ols_ridge: deviations only, where 0 means "no information"
 NOWCAST_FEATURES_RIDGE = (
     ["gap_own_mean", "gap_own_last"]
     + BPKD_DELTA_FEATURES + PK5_DELTA_FEATURES + REDOZE_COLS

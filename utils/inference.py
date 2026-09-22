@@ -12,21 +12,12 @@ from utils.model import make_model
 def train_models(
     pit_history: pd.DataFrame,
     as_of_date: str | pd.Timestamp | None = None,
-    min_age_days: int | None = None,
     per_day_type: dict | None = None,
 ) -> dict[str, HistGradientBoostingRegressor]:
-    """One D-1 model per day type, trained on its last n_history settled days.
-
-    :param as_of_date: only days settled by this date enter the training window
-    :param per_day_type: n_history and model_params per day type, defaults to PER_DAY_TYPE
-    :return: day type -> fitted model, a type short of history is left out
-    """
     per_day_type = per_day_type or PER_DAY_TYPE
     models: dict[str, HistGradientBoostingRegressor] = {}
     for day_type_name, cfg in per_day_type.items():
-        dates = dates_of_type(
-            pit_history, day_type_name, as_of_date=as_of_date, min_age_days=min_age_days
-        )
+        dates = dates_of_type(pit_history, day_type_name, as_of_date=as_of_date)
         if len(dates) < cfg["n_history"]:
             continue
         features, target, _ = build_training_rows(dates[-cfg["n_history"]:], pit_history)
@@ -42,11 +33,6 @@ def forecast_day(
     cutoff_hour: int = 20,
     exec_ts: pd.Timestamp | None = None,
 ) -> pd.DataFrame:
-    """D-1 forecast of every interval of target_date with the model of its day type.
-
-    :param exec_ts: run timestamp written to exec_datetime_cet
-    :return: date_cet, interval_index, datetime_timezone, y_pred_d1 + decision metadata
-    """
     day_type_name = day_type_of(target_date)
     if day_type_name not in models:
         raise ValueError(f"no trained model for day type '{day_type_name}'")

@@ -9,19 +9,7 @@ from PyXoog.logger import setup_logging
 from PyXoog.mongo_db import connect_client_file, update_file_experimental
 
 from config import CACHE_DIR, mongo_update_config
-from utils import analysis, production
-
-
-def nowcast_backtest(
-    start: str,
-    end: str,
-    cutoff_hour: int = 20,
-    force_refresh_caches: bool = False,
-) -> None:
-    folds = analysis.run_nowcast_backtest(
-        start, end, cutoff_hour=cutoff_hour, force_refresh_caches=force_refresh_caches
-    )
-    logging.info("%s .. %s\n%s", start, end, analysis.nowcast_backtest_report(folds))
+from utils import production
 
 
 def publish(
@@ -61,22 +49,10 @@ def publish(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="SZk D-1 forecast and intraday nowcast: nowcast-backtest / publish",
+        description="SZk D-1 forecast and intraday nowcast: publish",
         epilog="EXAMPLE: python main.py publish today",
     )
     sub = parser.add_subparsers(dest="command", required=True, help="run mode")
-
-    p_nc = sub.add_parser(
-        "nowcast-backtest", help="walk-forward intraday nowcast backtest over [start, end]"
-    )
-    p_nc.add_argument("start", help="first delivery date (YYYY-MM-DD)")
-    p_nc.add_argument("end", help="last delivery date (YYYY-MM-DD)")
-    p_nc.add_argument("--cutoff-hour", type=int, default=20)
-    p_nc.add_argument(
-        "--force-refresh-caches",
-        action="store_true",
-        help="rebuild PIT and as-of BPKD/PK5 caches from source",
-    )
 
     p_pub = sub.add_parser(
         "publish",
@@ -104,14 +80,7 @@ if __name__ == "__main__":
     warnings.filterwarnings("ignore", category=UserWarning, module="sklearn.utils.parallel")
     args = parse_args()
 
-    if args.command == "nowcast-backtest":
-        nowcast_backtest(
-            args.start,
-            args.end,
-            cutoff_hour=args.cutoff_hour,
-            force_refresh_caches=args.force_refresh_caches,
-        )
-    elif args.command == "publish":
+    if args.command == "publish":
         publish(
             args.date,
             history_days=args.history_days,
