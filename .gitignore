@@ -9,7 +9,7 @@ venv/
 .ipynb_checkpoints/
 
 # IDE
-.vscode/
+.vscode/settings.json
 
 # dane robocze i artefakty (odtwarzalne)
 data_cache/
