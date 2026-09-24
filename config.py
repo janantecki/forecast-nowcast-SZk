@@ -3,6 +3,11 @@ import os
 from PyXoog.mongo_db import create_read_config_json, create_update_config_file_experimental
 from PyXoog.mongo_db.mongo_config import MongoReadJsonConfig
 
+# To avoid deprecation warnings in PyXoog 3.3.1 or higher
+os.environ.pop("IP_LOCAL", None)
+os.environ.pop("IP_PRODUCTION", None)
+
+
 TZ = "Europe/Warsaw"
 CACHE_DIR = os.path.join(os.path.dirname(__file__), "data_cache")
 
