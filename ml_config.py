@@ -1,0 +1,52 @@
+from config_models import BASE_FORECAST_COL, BPKD_RENAME, PK5_RENAME, REDOZE_COLS
+
+MODEL_VERSION = "d1_absolute_v1"
+
+DEFAULT_N_HISTORY = {"saturday": 15, "sunday": 15}
+
+WORKDAY_REGULARIZED_PARAMS = {
+    "max_leaf_nodes": 8,
+    "min_samples_leaf": 50,
+    "learning_rate": 0.05,
+    "max_iter": 200,
+    "l2_regularization": 1.0,
+    "early_stopping": False,
+}
+
+# validated D-1 setup per day type, shared by production inference and honest backtest folds
+PER_DAY_TYPE = {
+    "workday": {"n_history": 90, "model_params": WORKDAY_REGULARIZED_PARAMS},
+    "saturday": {"n_history": DEFAULT_N_HISTORY["saturday"], "model_params": None},
+    "sunday": {"n_history": DEFAULT_N_HISTORY["sunday"], "model_params": None},
+}
+
+CALENDAR_FEATURE_COLS = [
+    "month_sin",
+    "month_cos",
+    "doy_sin",
+    "doy_cos",
+    "interval_sin",
+    "interval_cos",
+    "interval_index",
+    "hour",
+    "is_holiday",
+]
+
+NOWCAST_TRAIN_N_HISTORY = {"workday": 30, "saturday": 15, "sunday": 15}
+
+NOWCAST_SOFAR_K = 8
+
+NOWCAST_LEAD_BUCKETS = (30, 60, 180, 360, 1440)
+
+NOWCAST_RIDGE_ALPHAS = (1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0)
+
+NOWCAST_RESID_CAP_Q = 0.99
+
+BPKD_DELTA_FEATURES = [f"bpkd_delta_{c.removeprefix('bpkd_')}" for c in BPKD_RENAME.values()]
+PK5_DELTA_FEATURES = [f"pk5_delta_{c.removeprefix('pk5_')}" for c in PK5_RENAME.values()]
+
+NOWCAST_FEATURES_RIDGE = (
+    ["gap_own_mean", "gap_own_last"]
+    + BPKD_DELTA_FEATURES + PK5_DELTA_FEATURES + REDOZE_COLS
+    + ["ida2_minus_rdn"]
+)

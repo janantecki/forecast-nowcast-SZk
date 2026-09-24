@@ -1,0 +1,19 @@
+# secrets
+.env
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# IDE
+.vscode/settings.json
+
+# dane robocze i artefakty (odtwarzalne)
+data_cache/
+
+# notatnik live-view i jego zaleznosci -- lokalne, nigdy nie w gicie
+SZk.ipynb
+requirements-dev.txt

@@ -1,0 +1,43 @@
+spec:
+  inputs:
+    run-command:
+      description: "Command to run"
+      options: ['publish today', 'publish tomorrow']
+      default: 'publish today'
+
+---
+
+variables:
+  python: python3.11
+stages:
+  - deploy
+run:
+  variables:
+    GIT_STRATEGY: fetch
+    GIT_CHECKOUT: "true"
+    # do not remove environment and local data caches (PIT / as-of / D-1 folds)
+    GIT_CLEAN_FLAGS: -ffdx -e /venv -e /data_cache
+  stage: deploy
+  tags:
+    - python3.11
+  script:
+    - if [ ! -d "venv" ]; then
+        echo "Python virtual environment not found. Creating with venv";
+        $python -m venv venv;
+      else
+        echo "Virtual environment found";
+      fi;
+    - source venv/bin/activate;
+    - python -m pip install --upgrade pip -q;
+    - python -m pip install -r requirements.txt -q;
+    - python main.py $[[ inputs.run-command ]];
+  resource_group: $CI_PROJECT_NAME
+  rules:
+    # Do not execute on git push event
+    - if: $CI_PIPELINE_SOURCE == "push"
+      when: never
+    # Do not execute on merge request events
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: never
+    # Execute in all remaining cases
+    - when: always
