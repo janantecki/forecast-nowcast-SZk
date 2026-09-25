@@ -7,8 +7,17 @@ import warnings
 
 from PyXoog.logger import setup_logging
 from PyXoog.mongo_db import connect_client_file, update_file_experimental
+from PyXoog.utils.power_bi import refresh_data_flow, wait_for_refresh
 
-from config import CACHE_DIR, mongo_update_config
+from config import (
+    CACHE_DIR,
+    PBI_REFRESH_ATTEMPTS,
+    PBI_REFRESH_INTERVAL_S,
+    PBI_REFRESH_TIMEOUT_S,
+    api_xoog_config,
+    mongo_update_config,
+    pbi_config_dataflow,
+)
 from utils import production
 
 
@@ -18,6 +27,7 @@ def publish(
     cutoff_hour: int = 20,
     force_refresh_caches: bool = False,
     dry_run: bool = False,
+    skip_powerbi: bool = False,
 ) -> None:
     df = production.build_publish_frame(
         target_date,
@@ -46,6 +56,19 @@ def publish(
         len(df), mongo_update_config.database_name, mongo_update_config.file_name,
     )
 
+    if skip_powerbi:
+        logging.warning("--skip-powerbi applied, Power BI dataflow not refreshed")
+        return
+    refresh_data_flow(api_xoog_config, pbi_config_dataflow)
+    wait_for_refresh(
+        api_xoog_config,
+        pbi_config_dataflow,
+        resource="data_flow",
+        attempts=PBI_REFRESH_ATTEMPTS,
+        interval=PBI_REFRESH_INTERVAL_S,
+        timeout=PBI_REFRESH_TIMEOUT_S,
+    )
+
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
@@ -72,6 +95,11 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="build the frame and store it locally, skip the Mongo write",
     )
+    p_pub.add_argument(
+        "--skip-powerbi",
+        action="store_true",
+        help="write to Mongo but skip the Power BI dataflow refresh",
+    )
     return parser.parse_args()
 
 
@@ -87,6 +115,7 @@ if __name__ == "__main__":
             cutoff_hour=args.cutoff_hour,
             force_refresh_caches=args.force_refresh_caches,
             dry_run=args.dry_run,
+            skip_powerbi=args.skip_powerbi,
         )
     else:
         raise NotImplementedError(args.command)

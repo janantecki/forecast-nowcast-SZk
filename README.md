@@ -84,8 +84,9 @@ Top level:
 Publish: `python main.py publish today` — a dense frame (1 row per interval, 4 D-1
 variants + nowcast per variant) goes to GridFS `xoog_operator`, monthly files.
 Intervals that have already started are frozen (forward-only); `--dry-run` writes
-the frame to `data_cache/` without writing to Mongo. Power BI dataflow — in
-progress.
+the frame to `data_cache/` without writing to Mongo. After the write the Power BI
+dataflow is refreshed (only the dataflow, not the dataset; `main` → production
+workspace, other branches → dev)
 
 `data_cache/` survives between runs on the runner (`GIT_CLEAN_FLAGS` in
 `.gitlab-ci.yml`), so the first run builds ~200 days of stores (a few minutes),

@@ -1,7 +1,9 @@
 import os
 
+from PyXoog import create_api_xoog_config
 from PyXoog.mongo_db import create_read_config_json, create_update_config_file_experimental
 from PyXoog.mongo_db.mongo_config import MongoReadJsonConfig
+from PyXoog.utils.power_bi import PowerBIConfig
 
 # To avoid deprecation warnings in PyXoog 3.3.1 or higher
 os.environ.pop("IP_LOCAL", None)
@@ -100,3 +102,27 @@ mongo_update_config = create_update_config_file_experimental(
     id_column="ID",
     delete_after_x_days=0,
 )
+
+
+# API XOOG
+api_xoog_config = create_api_xoog_config()
+branch = api_xoog_config.select_branch()
+
+# Power BI
+# dataflow refresh takes 3-4 min, poll up to 6 min
+PBI_REFRESH_ATTEMPTS = 12
+PBI_REFRESH_INTERVAL_S = 30
+PBI_REFRESH_TIMEOUT_S = 360
+
+if branch == "main":
+    # XO prod
+    pbi_config_dataflow = PowerBIConfig(
+        groupId="b614cd3f-5d58-4319-a5e0-146275687888",
+        dataflowId="bfd0ca71-461e-4b4c-871a-489b1991f6c2",
+    )
+else:
+    # XO dev
+    pbi_config_dataflow = PowerBIConfig(
+        groupId="a4df5494-417a-4957-a510-d1ebcb5642c8",
+        dataflowId="60238f2d-3ed5-460f-8c29-eb96cee17151",
+    )
